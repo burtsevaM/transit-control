@@ -1,0 +1,284 @@
+{
+  "report_revision": "qa-load-1",
+  "scope": "offline SIM + MATH + SIM file export",
+  "environment": {
+    "python": "3.12.14 (main, Aug 25 2026, 14:01:42) [MSC v.1944 64 bit (AMD64)]",
+    "platform": "Windows-11-10.0.26100-SP0",
+    "processor": "Intel64 Family 6 Model 154 Stepping 3, GenuineIntel",
+    "logical_cpus": 12,
+    "jsonschema": "4.26.0",
+    "git_head": "74afa7497b13bbbbd9b4788f0cf26344d833a753"
+  },
+  "source_sha256": {
+    "validation/load.py": "440119821adc58ffa5dfc1bfa5645362c479648d073dc00f91bb4fd92d89c72d",
+    "contracts/foundation-v1.schema.json": "a28a6b4e85833d93c886497f504985a74f676e850dac3a87dd25ff821e63b6d3",
+    "backend/__init__.py": "79d94133f62ca7f115fab5d3ef31f3e652687c9de65f520c48c48d583a675b2c",
+    "backend/analysis/__init__.py": "d328037b341d9c8841343e1dfe8694fa3c427a896a20637dfcd69940ffd99240",
+    "backend/analysis/__main__.py": "c51f345ed2274f5d597549fc650e7f93eafa709b762db7e61b10935209ac10cd",
+    "backend/analysis/deviations.py": "ba73452d6a72d86d74eadc84a7288556b8cad972ac602aed3e65c4a643316a7e",
+    "backend/analysis/geometry.py": "f0e4cfd5610b58345d6ba903975e54fff52c406d9cac7a831dda2dd47485ef07",
+    "backend/analysis/gps_quality.py": "0fbeee1997cc71e3679b07e1169b23ef7054e53c999f33907d95fed168c9dc6c",
+    "backend/analysis/profiles.py": "5c73fd69218e4c7ea58a673d3d51b06990c276767e60eb180c94adfbaebc51e8",
+    "backend/analysis/route_metrics.py": "881a57e7bdb662a835faa758dc8a4a9fa2707bc28a3303ed6378d62718ab5ed2",
+    "backend/analysis/route_progress.py": "f62106977fe9a727d8b75400468a807796f377c5c1632bea03bc2e24c48c3c10",
+    "backend/analysis/schedule.py": "7908cc0ad2cb81d01d1bdfd2e43ffd71654391340e137f7c27ccddd03148e637",
+    "backend/analysis/stop_visits.py": "b6ae46fdfd527dcc42dfc640b8b3008fb420014ef8e598f0e0838c380ba6f8ff",
+    "backend/analysis/verdict.py": "1c2d30798c61dbdf6aa36b17d62d1e6a3dc3b47379cae37be22b2fd5183a90f5",
+    "backend/app/__init__.py": "8e3f9cf395d872b66cfdf729b695d59b43c9a600bbd24b33f72748c8c1578910",
+    "backend/app/__main__.py": "6199b46ae21e25b98dd8b0d28cfe0eb5aec15b039265fbc76966dd0043cae709",
+    "backend/app/server.py": "737636b75f656bfc66e7d1d6667a38f82d844727ce975b6807ef039dcd10ba48",
+    "backend/simulation/__init__.py": "ed0cd84de77fc44cf56427b7faafdd80d9a2b71d4d8ca30c0f5efd1285cec493",
+    "backend/simulation/__main__.py": "fda54e2adda58de95b98811ab62040b38d4618c122f0fba82b1d6afa530c0cc1",
+    "backend/simulation/engine.py": "33d51c6b273e4ec2b69c4d790f3d673bca91728920a3fcee7a8ceded9d6d08fb",
+    "backend/simulation/geometry.py": "be9b8fd0c8af43fbd4971eb211b1b702e3f762ead92500f64ab868dc5e40811d",
+    "backend/simulation/scenario.py": "787cec4661c6b24a4a8dfba5085ce874c8fd67f79bd157467892f4ec04350f33",
+    "backend/simulation/telemetry.py": "7fef997227f821a38e15f7446cf1f30b9d4851b1c1f6fa6969670ee0b9677a93",
+    "contracts/fixtures.py": "4a32f5c7393fd66659417556b5a29ba06b9451fc978e30c0cf9e4c00fc383f1f"
+  },
+  "input": {
+    "path": "data\\simulation\\surgut-input.json",
+    "bytes": 16131,
+    "sha256": "dce70bc9778698845b494f5c2696669a7c688ac3155d9b9ec70e66fe34a9c542",
+    "config": {
+      "seed": 42,
+      "vehicle_count": 2,
+      "model_start_at": "2026-11-28T07:50:00Z",
+      "sample_interval_s": 10,
+      "inputs": {
+        "cartography": "surgut-osm-20261128-1",
+        "trip_plan": "surgut-example-schedule-1",
+        "simulator": "sim-engine-1",
+        "analyzer": "fixture-math-1",
+        "assessment_rules": "fixture-rules-1"
+      },
+      "scenario": [
+        {
+          "kind": "route_deviation",
+          "vehicle_id": "bus-01",
+          "start_at": "2026-11-28T07:59:55Z",
+          "end_at": "2026-11-28T08:00:30Z",
+          "parameters": {
+            "trip_id": "surgut-01",
+            "leg_index": 0,
+            "road_ids": [
+              "osm:185615325:392537547:658397318",
+              "osm:915020578:658397318:1546703649",
+              "osm:141296770:1546703649:1546703664",
+              "osm:62629509:1546703664:392539503",
+              "osm:34229979:392539503:2690932032",
+              "osm:490521449:2690932032:353789577",
+              "osm:1347739771:353789577:2337096918",
+              "osm:526073793:2337096918:353789575"
+            ]
+          }
+        },
+        {
+          "kind": "gps_loss",
+          "vehicle_id": "bus-01",
+          "start_at": "2026-11-28T08:00:50Z",
+          "end_at": "2026-11-28T08:01:30Z"
+        },
+        {
+          "kind": "delivery_repeat",
+          "vehicle_id": "bus-01",
+          "start_at": "2026-11-28T08:00:00Z",
+          "end_at": "2026-11-28T08:00:01Z",
+          "parameters": {
+            "seconds": 3
+          }
+        },
+        {
+          "kind": "delivery_delay",
+          "vehicle_id": "bus-01",
+          "start_at": "2026-11-28T08:00:20Z",
+          "end_at": "2026-11-28T08:00:21Z",
+          "parameters": {
+            "seconds": 25
+          }
+        }
+      ]
+    },
+    "plan_revisions": [
+      "surgut-example-schedule-1",
+      "surgut-example-schedule-1",
+      "surgut-example-schedule-1"
+    ]
+  },
+  "math": {
+    "route": {
+      "method_revision": "route-progress-1",
+      "gps_method_revision": "gps-quality-1",
+      "deviation_method_revision": "route-deviations-1",
+      "settings": {
+        "match_radius_m": 15,
+        "deviation_settings": {
+          "exit_distance_m": 150,
+          "return_distance_m": 150,
+          "min_outside_s": 10,
+          "min_outside_points": 2,
+          "min_return_points": 2,
+          "gps_settings": {
+            "gap_after_s": 15,
+            "max_interpolation_s": 30,
+            "max_speed_kmh": 100
+          }
+        }
+      },
+      "gaps": [
+        {
+          "start_at": "2026-11-28T08:00:40+00:00",
+          "end_at": "2026-11-28T08:01:30+00:00",
+          "quality": "unknown",
+          "reason": "long_gap"
+        }
+      ],
+      "diagnostics": {
+        "candidates": [],
+        "uncertain_points": {
+          "surgut-01:60": "accuracy_unreported",
+          "surgut-01:61": "accuracy_unreported",
+          "surgut-01:62": "accuracy_unreported",
+          "surgut-01:63": "accuracy_unreported",
+          "surgut-01:64": "accuracy_unreported",
+          "surgut-01:69": "accuracy_unreported",
+          "surgut-01:70": "accuracy_unreported",
+          "surgut-01:71": "accuracy_unreported",
+          "surgut-01:72": "accuracy_unreported",
+          "surgut-01:73": "accuracy_unreported",
+          "surgut-01:74": "accuracy_unreported",
+          "surgut-01:75": "accuracy_unreported",
+          "surgut-01:76": "accuracy_unreported",
+          "surgut-01:77": "accuracy_unreported",
+          "surgut-01:78": "accuracy_unreported",
+          "surgut-01:79": "accuracy_unreported",
+          "surgut-01:80": "accuracy_unreported",
+          "surgut-01:81": "accuracy_unreported",
+          "surgut-01:82": "accuracy_unreported",
+          "surgut-01:83": "accuracy_unreported",
+          "surgut-01:84": "accuracy_unreported"
+        },
+        "shortcuts": []
+      }
+    },
+    "rules_revision": "baseline-all-stops-1"
+  },
+  "measurement": "perf_counter wall time with tracemalloc enabled; per-stage additional Python allocations, not process RSS; imports/input read excluded; call 1 then same-process repeats; export includes filesystem writes, not durable fsync",
+  "repeatable_outputs": true,
+  "samples": [
+    {
+      "call": 1,
+      "stages": {
+        "simulate": {
+          "seconds": 0.09249540000018897,
+          "peak_python_bytes": 234382
+        },
+        "analyze": {
+          "seconds": 0.2489357000013115,
+          "peak_python_bytes": 78833
+        },
+        "export": {
+          "seconds": 0.045369099998424645,
+          "peak_python_bytes": 170360
+        }
+      },
+      "counts": {
+        "requested_vehicles": 2,
+        "delivered_vehicles": 2,
+        "plans": 3,
+        "delivered_trips": 3,
+        "deliveries": 55,
+        "unique_observations": 54,
+        "files": 9,
+        "export_bytes": 95680
+      },
+      "simulation_sha256": "d287048c1f7608c3f26de8142d5bf9d6935454eb3b28760a38a0d6ceba191665",
+      "analysis_sha256": "32a980d147428329e7eb35beccbfb2d45aacf211a18a362aadb35aca41c83136",
+      "export_manifest_sha256": "e14bb6aaf9164b7680b750ca7dcd2901c262388ace9e3d5c84bcbe0aebb50f30"
+    },
+    {
+      "call": 2,
+      "stages": {
+        "simulate": {
+          "seconds": 0.08736540000063542,
+          "peak_python_bytes": 221584
+        },
+        "analyze": {
+          "seconds": 0.23867000000063854,
+          "peak_python_bytes": 73056
+        },
+        "export": {
+          "seconds": 0.03520170000047074,
+          "peak_python_bytes": 169694
+        }
+      },
+      "counts": {
+        "requested_vehicles": 2,
+        "delivered_vehicles": 2,
+        "plans": 3,
+        "delivered_trips": 3,
+        "deliveries": 55,
+        "unique_observations": 54,
+        "files": 9,
+        "export_bytes": 95680
+      },
+      "simulation_sha256": "d287048c1f7608c3f26de8142d5bf9d6935454eb3b28760a38a0d6ceba191665",
+      "analysis_sha256": "32a980d147428329e7eb35beccbfb2d45aacf211a18a362aadb35aca41c83136",
+      "export_manifest_sha256": "e14bb6aaf9164b7680b750ca7dcd2901c262388ace9e3d5c84bcbe0aebb50f30"
+    },
+    {
+      "call": 3,
+      "stages": {
+        "simulate": {
+          "seconds": 0.088186199998745,
+          "peak_python_bytes": 197797
+        },
+        "analyze": {
+          "seconds": 0.23892419999901904,
+          "peak_python_bytes": 77812
+        },
+        "export": {
+          "seconds": 0.045927699999083416,
+          "peak_python_bytes": 169886
+        }
+      },
+      "counts": {
+        "requested_vehicles": 2,
+        "delivered_vehicles": 2,
+        "plans": 3,
+        "delivered_trips": 3,
+        "deliveries": 55,
+        "unique_observations": 54,
+        "files": 9,
+        "export_bytes": 95680
+      },
+      "simulation_sha256": "d287048c1f7608c3f26de8142d5bf9d6935454eb3b28760a38a0d6ceba191665",
+      "analysis_sha256": "32a980d147428329e7eb35beccbfb2d45aacf211a18a362aadb35aca41c83136",
+      "export_manifest_sha256": "e14bb6aaf9164b7680b750ca7dcd2901c262388ace9e3d5c84bcbe0aebb50f30"
+    }
+  ],
+  "summary": {
+    "simulate": {
+      "median_seconds": 0.088186199998745,
+      "min_seconds": 0.08736540000063542,
+      "max_seconds": 0.09249540000018897,
+      "max_peak_python_bytes": 234382
+    },
+    "analyze": {
+      "median_seconds": 0.23892419999901904,
+      "min_seconds": 0.23867000000063854,
+      "max_seconds": 0.2489357000013115,
+      "max_peak_python_bytes": 78833
+    },
+    "export": {
+      "median_seconds": 0.045369099998424645,
+      "min_seconds": 0.03520170000047074,
+      "max_seconds": 0.045927699999083416,
+      "max_peak_python_bytes": 170360
+    }
+  },
+  "pending": [
+    "mass configurations/results from SIM #51",
+    "live BACK/WEB and network consumers",
+    "full CLI process time and OS peak memory"
+  ]
+}
