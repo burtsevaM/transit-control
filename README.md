@@ -6,9 +6,11 @@ Transit Control проверяет, как автобус выполнил ре�
 
 ## Состояние этой ветки
 
-- **Работает** локальный HTTP-сервис и статический WEB-просмотрщик. WEB можно открыть отдельно или через BACK.
-- **Учебные данные** — вручную подготовленный рейс, GPS-наблюдения, события, вердикт и пример проверки QA. Порты SIM, MATH и QA подключены через адаптеры этого примера. HTTP помечает ответы как `fixture`.
-- **Запланировано по направлениям** — симуляционный движок, анализ реальных входов, сравнение методов, карта 2,5D, живой поток, управление, хранение, повтор по ключу, импорт и экспорт. Запрос управления экспериментом сейчас возвращает HTTP 501.
+- **SIM работает автономно.** На примере Сургута движок рассчитывает три рейса двух автобусов, сохраняет планы, доставленные GPS-пакеты и отдельный эталон для QA. Один и тот же вход с тем же seed и версиями воспроизводит рейсы. [Запуск SIM и файлы результата](backend/simulation/README.md)
+- **MATH работает на сохранённых треках.** По плану и полученным GPS-точкам можно проверить качество измерений, найти сходы и срезы, сопоставить посещения остановок с расписанием. [Команды MATH](backend/analysis/README.md)
+- **Общий просмотрщик** открывается отдельно или через BACK. HTTP пока возвращает учебные данные с меткой `fixture`, включая события, вердикт и пример QA. Управление экспериментом через `POST /api/v1/experiments` возвращает HTTP 501.
+
+При подключении SIM к BACK сервер будет сохранять настройки, состояние и результаты прогона. После F5 WEB откроет тот же прогон по его идентификатору, покажет текущее модельное время и получит новые события с позиции, указанной в снимке. Ключ повтора позволит открыть сохранённый результат после перезапуска сервера. [Задача BACK №20](https://github.com/burtsevaM/transit-control/issues/20)
 
 [Пять актуальных направлений](https://github.com/burtsevaM/transit-control/issues?q=is%3Aissue+is%3Aopen+label%3Adirection) · [Карта проекта](docs/project-map.md) · [Общие интерфейсы](docs/interfaces/README.md) · [Рабочая спецификация](docs/01_AI_NATIVE_TECHNICAL_SPEC.md)
 
@@ -20,8 +22,8 @@ Transit Control проверяет, как автобус выполнил ре�
 
 | Направление | Область | Независимый запуск из корня |
 | --- | --- | --- |
-| SIM · данные и симуляция | [backend/simulation](backend/simulation/) | `python -m backend.simulation` |
-| MATH · телеметрия и оценка | [backend/analysis](backend/analysis/) | `python -m backend.analysis` |
+| SIM · данные и симуляция | [backend/simulation](backend/simulation/) | `python -m backend.simulation --input data/simulation/surgut-input.json` |
+| MATH · телеметрия и оценка | [backend/analysis](backend/analysis/) | `python -m backend.analysis --analyze-schedule backend/analysis/examples/stop-visits-forward.json` |
 | BACK · приложение и стыки | [backend/app](backend/app/) | `python -m backend.app` |
 | WEB · интерфейс и карта | [frontend](frontend/) | `python -m frontend.build`, затем статический сервер из инструкции |
 | QA · независимая проверка | [validation](validation/) | `python -m validation` |
