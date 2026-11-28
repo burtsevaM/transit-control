@@ -2,17 +2,20 @@ from bisect import bisect_right
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from itertools import chain
-from math import inf, sqrt
+from math import hypot, inf, sqrt
 
 from contracts.fixtures import JsonObject
 
-from .geometry import TRACE_EPSILON_M, Path, road_index, road_path, vertices
-from .scenario import MOTION_KINDS, ROUTE_KINDS, Event, number, read_events
+from .geometry import TRACE_EPSILON_M, Path, project_stops_to_path, road_index, road_path, vector, vertices
+from .scenario import CONFIG_KINDS, MOTION_KINDS, ROUTE_KINDS, Event, number, read_events
 from .telemetry import Fix, deliver, measure
 
 REVISION = "sim-engine-1"
+ENGINE_V2 = "sim-engine-2"
+SUPPORTED_REVISIONS = {REVISION, ENGINE_V2}
 MAX_SPEED_M_S = 12
 MICROSECONDS = 1_000_000
+TURNAROUND_GAP_M = 30.0
 Spans = dict[int, list[tuple[float, float]]]
 
 
@@ -124,19 +127,84 @@ def deviation_times(phases: list[Phase], planned: Path, distances: list[tuple[fl
     return spans
 
 
-def alternative(planned: Path, actual: Path, kind: str) -> list[tuple[float, float]]:
-    if actual.nodes[0] != planned.nodes.get(0) or actual.nodes[actual.length] != planned.nodes.get(planned.length):
-        raise ValueError("A route alternative must connect the same road nodes at adjacent stops")
+def alternative(
+    planned: Path, actual_raw: Path, kind: str, *, allow_mid_leg: bool = False
+) -> tuple[Path, list[tuple[float, float]]]:
+    start_node = actual_raw.nodes.get(0)
+    end_node = actual_raw.nodes.get(actual_raw.length)
+    if not allow_mid_leg:
+        if start_node != planned.nodes.get(0) or end_node != planned.nodes.get(planned.length):
+            raise ValueError("A route alternative must connect the same road nodes at adjacent stops")
+        actual = actual_raw
+    elif start_node == planned.nodes.get(0) and end_node == planned.nodes.get(planned.length):
+        actual = actual_raw
+    else:
+        d_fork = next((d for d, n in sorted(planned.nodes.items()) if n == start_node), None)
+        d_rejoin = next(
+            (d for d, n in sorted(planned.nodes.items()) if n == end_node and d_fork is not None and d > d_fork),
+            None,
+        )
+        if d_fork is None or d_rejoin is None:
+            raise ValueError("A route alternative must connect the same road nodes at adjacent stops")
+        pts: list[list[float]] = []
+        spans: list[tuple[str, float, float]] = []
+        cursor = 0.0
+        if d_fork > TRACE_EPSILON_M:
+            pre = planned.between(0, d_fork)
+            pts.extend(pre.points)
+            spans.extend(pre.road_spans)
+            cursor = pre.length
+        pts.extend(actual_raw.points if not pts else actual_raw.points[1:])
+        spans.extend((rid, s + cursor, e + cursor) for rid, s, e in actual_raw.road_spans)
+        cursor += actual_raw.length
+        if planned.length - d_rejoin > TRACE_EPSILON_M:
+            suf = planned.between(d_rejoin, planned.length)
+            pts.extend(suf.points[1:])
+            spans.extend((rid, s + cursor, e + cursor) for rid, s, e in suf.road_spans)
+        pts = vertices(pts)
+        nodes = {}
+        if 0 in planned.nodes:
+            nodes[0] = planned.nodes[0]
+        if planned.length in planned.nodes:
+            nodes[len(pts) - 1] = planned.nodes[planned.length]
+        actual = Path(pts, nodes, spans)
     if kind == "shortcut" and planned.length - actual.length <= TRACE_EPSILON_M:
         raise ValueError("A shortcut must be shorter than the planned leg")
-    return actual.off_plan(planned)
+    return actual, actual.off_plan(planned)
+
+
+def _resolve_placements(plan: JsonObject, config_events: list[Event]) -> dict[int, JsonObject]:
+    trip = plan["trip_id"]
+    stop_indices_by_id: dict[str, list[int]] = {}
+    for idx, stop in enumerate(plan["stops"]):
+        stop_indices_by_id.setdefault(stop["stop_id"], []).append(idx)
+    resolved: dict[int, JsonObject] = {}
+    for event in config_events:
+        if event.kind != "stop_placement":
+            continue
+        items = event.parameters.get("placements", [event.parameters])
+        for item in items:
+            if "trip_id" in item and item["trip_id"] != trip:
+                continue
+            stop_id = item["stop_id"]
+            if "stop_index" in item:
+                idx = item["stop_index"]
+                if idx < len(plan["stops"]) and plan["stops"][idx]["stop_id"] == stop_id:
+                    resolved[idx] = item
+                elif "trip_id" in item:
+                    raise ValueError(f"stop_placement stop_index={idx} does not match {stop_id} in trip {trip}")
+            else:
+                for idx in stop_indices_by_id.get(stop_id, []):
+                    resolved[idx] = item
+    return resolved
 
 
 def run_trip(
     plan: JsonObject, path: Path, stops: list[tuple[float, float]], roads: dict[str, JsonObject],
-    events: list[Event], ready: float,
+    events: list[Event], ready: float, config_events: list[Event] | None = None, *, is_v2: bool = False,
 ) -> tuple[list[Phase], set[float], Spans]:
-    stop_distances = path.stops(plan["stops"])
+    placements = _resolve_placements(plan, config_events or [])
+    stop_distances, _ = project_stops_to_path(path, plan["stops"], placements=placements)
     legs = [path.between(start, end) for start, end in zip(stop_distances, stop_distances[1:])]
     alternatives = {}
     for event in events:
@@ -144,8 +212,8 @@ def run_trip(
             index = event.parameters["leg_index"]
             if index >= len(legs):
                 raise ValueError(f"Invalid leg_index for trip {plan['trip_id']}")
-            actual = road_path(roads, event.parameters["road_ids"])
-            alternatives[event.index] = actual, alternative(legs[index], actual, event.kind)
+            actual_raw = road_path(roads, event.parameters["road_ids"])
+            alternatives[event.index] = alternative(legs[index], actual_raw, event.kind, allow_mid_leg=is_v2)
 
     planned_start = stops[0][0]
     offset = next((event for event in events if event.kind == "departure_offset" and event.active(planned_start)), None)
@@ -185,10 +253,25 @@ def run_trip(
     return phases, vertices_at, executed
 
 
+def _connected_terminus(roads: dict[str, JsonObject], end_node: str, next_start_node: str, *, allow_turnaround: bool) -> bool:
+    if end_node == next_start_node:
+        return True
+    if not allow_turnaround:
+        return False
+    for road in roads.values():
+        if road["from_node"] == end_node and road["to_node"] == next_start_node:
+            coords = road["coordinates"]
+            if sum(hypot(*vector(a, b)) for a, b in zip(coords, coords[1:])) <= TURNAROUND_GAP_M:
+                return True
+    return False
+
+
 def run(request: JsonObject) -> JsonObject:
     cartography, config = request["cartography"], request["config"]
-    if config["inputs"]["cartography"] != cartography["revision"] or config["inputs"]["simulator"] != REVISION:
-        raise ValueError(f"Input versions must match cartography.revision and simulator {REVISION}")
+    sim_revision = config["inputs"]["simulator"]
+    if config["inputs"]["cartography"] != cartography["revision"] or sim_revision not in SUPPORTED_REVISIONS:
+        raise ValueError(f"Input versions must match cartography.revision and simulator in {sorted(SUPPORTED_REVISIONS)}")
+    is_v2 = sim_revision == ENGINE_V2
     step = round(number(config, "sample_interval_s", 0) * MICROSECONDS)
     if step == 0:
         raise ValueError("sample_interval_s must be at least one microsecond after rounding")
@@ -220,10 +303,11 @@ def run(request: JsonObject) -> JsonObject:
         vehicle = f"bus-{index % vehicle_count + 1:02d}"
         assignment[trip] = vehicle
         vehicles.setdefault(vehicle, []).append((plan, path, stops))
-    scenarios = read_events(config["scenario"], set(vehicles), assignment, seconds)
+    scenarios = read_events(config["scenario"], set(vehicles), assignment, seconds, allow_v2=is_v2)
 
     ground_truth = []
     packets = []
+    global_configs = [event for event in scenarios.get("*", []) if event.kind in CONFIG_KINDS]
     for vehicle, trips in vehicles.items():
         trips.sort(key=lambda trip: trip[2][0][0])
         ready, next_tick = 0.0, 0
@@ -233,11 +317,15 @@ def run(request: JsonObject) -> JsonObject:
             trip = plan["trip_id"]
             if previous:
                 end_node, planned_end = previous
-                if stops[0][0] < planned_end or path.nodes[0] != end_node:
+                if stops[0][0] < planned_end or not _connected_terminus(
+                    roads, end_node, path.nodes[0], allow_turnaround=is_v2
+                ):
                     raise ValueError(f"Trip {trip} overlaps the schedule or starts away from the previous terminus")
             previous = path.nodes[path.length], stops[-1][1]
-            events = [event for event in scenarios[vehicle] if event.parameters.get("trip_id", trip) == trip]
-            phases, marks, executed = run_trip(plan, path, stops, roads, events, ready)
+            vehicle_events = [event for event in scenarios[vehicle] if event.parameters.get("trip_id", trip) == trip]
+            events = [event for event in vehicle_events if event.kind not in CONFIG_KINDS]
+            config_events = global_configs + [event for event in vehicle_events if event.kind in CONFIG_KINDS]
+            phases, marks, executed = run_trip(plan, path, stops, roads, events, ready, config_events, is_v2=is_v2)
             ready = phases[-1].end
             starts = [phase.start for phase in phases]
 

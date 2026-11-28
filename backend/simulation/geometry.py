@@ -44,7 +44,12 @@ def vertices(coordinates: list[Position]) -> list[Position]:
 
 
 class Path:
-    def __init__(self, coordinates: list[Position], node_indices: dict[int, str] | None = None):
+    def __init__(
+        self,
+        coordinates: list[Position],
+        node_indices: dict[int, str] | None = None,
+        road_spans: list[tuple[str, float, float]] | None = None,
+    ):
         self.points = vertices(coordinates)
         self.distances = [0.0]
         for start, end in zip(self.points, self.points[1:]):
@@ -56,6 +61,7 @@ class Path:
         if not self.length:
             raise ValueError("A road path must have positive length")
         self.nodes = {self.distances[index]: node for index, node in (node_indices or {}).items()}
+        self.road_spans: list[tuple[str, float, float]] = list(road_spans or [])
 
     def at(self, distance: float) -> tuple[Position, float]:
         distance = min(self.length, max(0, distance))
@@ -66,10 +72,23 @@ class Path:
         return interpolate(start, end, fraction), degrees(atan2(east, north)) % 360
 
     def between(self, start: float, end: float) -> "Path":
-        middle = [point for point, distance in zip(self.points, self.distances) if start < distance < end]
-        nodes = {index: self.nodes[distance] for index, distance in ((0, start), (len(middle) + 1, end))
-                 if distance in self.nodes}
-        return Path([self.at(start)[0], *middle, self.at(end)[0]], nodes)
+        middle_pairs = [(point, distance) for point, distance in zip(self.points, self.distances) if start < distance < end]
+        middle = [point for point, _ in middle_pairs]
+        nodes: dict[int, str] = {}
+        for d_key, d_val in self.nodes.items():
+            if abs(d_key - start) <= TRACE_EPSILON_M:
+                nodes[0] = d_val
+            elif abs(d_key - end) <= TRACE_EPSILON_M:
+                nodes[len(middle) + 1] = d_val
+        for idx, (_, distance) in enumerate(middle_pairs, 1):
+            if distance in self.nodes:
+                nodes[idx] = self.nodes[distance]
+        spans = []
+        for road_id, r_start, r_end in self.road_spans:
+            lo, hi = max(start, r_start), min(end, r_end)
+            if hi - lo > TRACE_EPSILON_M:
+                spans.append((road_id, lo - start, hi - start))
+        return Path([self.at(start)[0], *middle, self.at(end)[0]], nodes, spans)
 
     def off_plan(self, planned: "Path") -> list[tuple[float, float]]:
         """Return distances travelled outside the planned line, across any vertex subdivision."""
@@ -110,34 +129,115 @@ class Path:
                    for start, end in zip(self.points, self.points[1:]))
 
     def stops(self, stops: list[JsonObject]) -> list[float]:
-        for side, stop, endpoint in (("first", stops[0], self.points[0]), ("last", stops[-1], self.points[-1])):
-            if not hypot(*vector(endpoint, stop["position"])) <= STOP_SNAP_M:
-                raise ValueError(f"Stop {stop['stop_id']} must be near the {side} route vertex")
-        intermediate = stops[1:-1]
-        candidates = []
-        for stop in intermediate:
-            position = stop["position"]
+        distances, _ = project_stops_to_path(self, stops)
+        return distances
+
+
+def _project_onto_path(path: Path, position: Position, start_m: float = 0.0, end_m: float | None = None) -> list[tuple[float, float]]:
+    end_limit = path.length if end_m is None else end_m
+    matches = []
+    for index, (start, end) in enumerate(zip(path.points, path.points[1:])):
+        start_d, end_d = path.distances[index], path.distances[index + 1]
+        if end_d < start_m - TRACE_EPSILON_M or start_d > end_limit + TRACE_EPSILON_M:
+            continue
+        fraction, error = project(position, start, end)
+        distance = end_d if fraction == 1 else start_d + fraction * (end_d - start_d)
+        if start_m - TRACE_EPSILON_M <= distance <= end_limit + TRACE_EPSILON_M:
+            matches.append((error, min(end_limit, max(start_m, distance))))
+    return matches
+
+
+def _road_at(path: Path, distance_m: float) -> tuple[str | None, float]:
+    for road_id, start_m, end_m in path.road_spans:
+        if start_m - TRACE_EPSILON_M <= distance_m <= end_m + TRACE_EPSILON_M:
+            return road_id, max(0.0, distance_m - start_m)
+    return None, 0.0
+
+
+def project_stops_to_path(
+    path: Path,
+    stops: list[JsonObject],
+    *,
+    snap_radius_m: float = STOP_SNAP_M,
+    placements: dict[int, JsonObject] | None = None,
+) -> tuple[list[float], list[JsonObject]]:
+    """Project stops onto the route path, using explicit per-stop road placements when provided."""
+    mapped = placements or {}
+    candidates: list[list[tuple[float, float]]] = []
+    used_placement: list[bool] = []
+
+    for idx, stop in enumerate(stops):
+        if idx in mapped:
+            rule = mapped[idx]
+            road_id = rule["road_id"]
+            road_pos = rule["road_position"]
+            spans = [(s, e) for rid, s, e in path.road_spans if rid == road_id]
+            if not spans:
+                raise ValueError(f"Stop {stop['stop_id']} placement road_id {road_id!r} is not on the route")
             matches = []
-            for index, (start, end) in enumerate(zip(self.points, self.points[1:])):
-                fraction, error = project(position, start, end)
-                start_distance, end_distance = self.distances[index:index + 2]
-                distance = end_distance if fraction == 1 else start_distance + fraction * (end_distance - start_distance)
-                if 0 < distance < self.length and error <= STOP_SNAP_M:
-                    matches.append((error, distance))
+            for span_start, span_end in spans:
+                for error, dist in _project_onto_path(path, road_pos, span_start, span_end):
+                    if error <= snap_radius_m:
+                        if idx == 0 and dist <= snap_radius_m:
+                            dist = 0.0
+                        elif idx == len(stops) - 1 and path.length - dist <= snap_radius_m:
+                            dist = path.length
+                        matches.append((error, dist))
+            if not matches:
+                raise ValueError(
+                    f"Stop {stop['stop_id']} placement road_position is more than {snap_radius_m} m from {road_id}"
+                )
+            candidates.append(matches)
+            used_placement.append(True)
+            continue
+
+        used_placement.append(False)
+        if idx == 0:
+            if not hypot(*vector(path.points[0], stop["position"])) <= snap_radius_m:
+                raise ValueError(f"Stop {stop['stop_id']} must be near the first route vertex")
+            candidates.append([(0.0, 0.0)])
+        elif idx == len(stops) - 1:
+            if not hypot(*vector(path.points[-1], stop["position"])) <= snap_radius_m:
+                raise ValueError(f"Stop {stop['stop_id']} must be near the last route vertex")
+            candidates.append([(0.0, path.length)])
+        else:
+            matches = [
+                (error, distance)
+                for error, distance in _project_onto_path(path, stop["position"])
+                if 0 < distance < path.length and error <= snap_radius_m
+            ]
             candidates.append(matches)
 
-        # Reserve an attainable later visit before taking the nearest projection.
-        limits = [self.length]
-        for stop, matches in reversed(list(zip(intermediate, candidates))):
-            latest = max((distance for _, distance in matches if distance < limits[-1]), default=None)
-            if latest is None:
-                raise ValueError(f"Stop {stop['stop_id']} is off the route or out of order")
-            limits.append(latest)
-        distances = [0.0]
-        for matches, limit in zip(candidates, reversed(limits[1:])):
-            _, distance = min((error, distance) for error, distance in matches if distances[-1] < distance <= limit)
-            distances.append(distance)
-        return [*distances, self.length]
+    limits = [path.length + TRACE_EPSILON_M]
+    for idx in range(len(stops) - 1, -1, -1):
+        stop = stops[idx]
+        matches = candidates[idx]
+        latest = max((distance for _, distance in matches if distance < limits[-1]), default=None)
+        if latest is None:
+            raise ValueError(f"Stop {stop['stop_id']} is off the route or out of order")
+        limits.append(latest)
+
+    distances: list[float] = []
+    report: list[JsonObject] = []
+    for idx, (stop, matches, limit) in enumerate(zip(stops, candidates, reversed(limits[1:]))):
+        low = -TRACE_EPSILON_M if idx == 0 else distances[-1]
+        _, dist = min((error, distance) for error, distance in matches if low < distance <= limit)
+        distances.append(dist)
+        snapped_pos, _ = path.at(dist)
+        road_id, along_road_m = _road_at(path, dist)
+        report.append({
+            "stop_index": idx,
+            "stop_id": stop["stop_id"],
+            "name": stop.get("name", ""),
+            "published_position": list(stop["position"]),
+            "road_id": road_id,
+            "along_route_m": round(dist, 3),
+            "along_road_m": round(along_road_m, 3),
+            "road_position": [round(v, 8) for v in snapped_pos],
+            "offset_m": round(hypot(*vector(snapped_pos, stop["position"])), 2),
+            "placement_used": used_placement[idx],
+        })
+    return distances, report
 
 
 def road_index(cartography: JsonObject) -> dict[str, JsonObject]:
@@ -158,6 +258,7 @@ def road_index(cartography: JsonObject) -> dict[str, JsonObject]:
 def road_path(roads: dict[str, JsonObject], road_ids: list[str]) -> Path:
     points = []
     nodes = {}
+    vertex_spans = []
     previous = None
     for road_id in road_ids:
         if road_id not in roads:
@@ -167,10 +268,16 @@ def road_path(roads: dict[str, JsonObject], road_ids: list[str]) -> Path:
             raise ValueError(f"Directed roads do not connect at {road_id}")
         coordinates = vertices(road["coordinates"])
         if previous is None:
+            start_idx = 0
             nodes[0] = road["from_node"]
             points.extend(coordinates)
         else:
+            start_idx = len(points) - 1
             points.extend(coordinates[1:])
         previous = road["to_node"]
-        nodes[len(points) - 1] = previous
-    return Path(points, nodes)
+        end_idx = len(points) - 1
+        nodes[end_idx] = previous
+        vertex_spans.append((road_id, start_idx, end_idx))
+    path = Path(points, nodes)
+    path.road_spans = [(road_id, path.distances[start_idx], path.distances[end_idx]) for road_id, start_idx, end_idx in vertex_spans]
+    return path
