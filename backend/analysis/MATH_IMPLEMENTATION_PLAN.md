@@ -1,4 +1,4 @@
-# MATH — анализ телематики и зачёт рейса
+# План реализации MATH
 
 Рабочая инструкция для направления [MATH #19](https://github.com/burtsevaM/transit-control/issues/19). Перед изменениями сверь задачу, [общие правила репозитория](../../AGENTS.md), [карту проекта](../../docs/project-map.md) и [рабочую спецификацию](../../docs/01_AI_NATIVE_TECHNICAL_SPEC.md). Этапы ниже задают порядок небольших PR в `backend/analysis/`.
 
