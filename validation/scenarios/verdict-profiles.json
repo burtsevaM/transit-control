@@ -1,0 +1,25 @@
+{
+  "stop_facts": ["on_time", "on_time", "on_time", "on_time", "late", "early", "unknown", "missed", "unknown", "missed"],
+  "coverage": 0.6,
+  "share": {
+    "visited": {"numerator": 6, "denominator": 10, "verdict": "pass"},
+    "on_time": {"numerator": 4, "denominator": 10, "verdict": "fail"}
+  },
+  "exact_half": {
+    "stop_facts": ["on_time", "on_time", "on_time", "on_time", "on_time", "early", "unknown", "missed", "unknown", "missed"],
+    "numerator": 5,
+    "verdict": "pass"
+  },
+  "combinations": [
+    {"checkpoint_passed": true, "share_passed": true, "and": "pass", "or": "pass"},
+    {"checkpoint_passed": true, "share_passed": false, "and": "fail", "or": "pass"},
+    {"checkpoint_passed": false, "share_passed": true, "and": "fail", "or": "pass"},
+    {"checkpoint_passed": false, "share_passed": false, "and": "fail", "or": "fail"}
+  ],
+  "deviation_boundaries": [
+    {"distance_m": 99, "duration_s": 20, "verdict": "pass"},
+    {"distance_m": 100, "duration_s": 20, "verdict": "pass"},
+    {"distance_m": 101, "duration_s": 20, "verdict": "fail"},
+    {"distance_m": 101, "duration_s": 19, "verdict": "pass"}
+  ]
+}

@@ -1,0 +1,40 @@
+[
+  {
+    "rules_revision": "qa-checkpoints-1",
+    "mode": "fixture",
+    "stop_rule": "checkpoints",
+    "checkpoints": [0]
+  },
+  {
+    "rules_revision": "qa-stop-share-visited-1",
+    "mode": "fixture",
+    "stop_rule": "stop_share",
+    "stop_share": {"basis": "visited", "minimum_percent": 50}
+  },
+  {
+    "rules_revision": "qa-stop-share-on-time-1",
+    "mode": "fixture",
+    "stop_rule": "stop_share",
+    "stop_share": {"basis": "on_time", "minimum_percent": 50}
+  },
+  {
+    "rules_revision": "qa-checkpoints-and-share-1",
+    "mode": "fixture",
+    "stop_rule": "and",
+    "checkpoints": [0],
+    "stop_share": {"basis": "on_time", "minimum_percent": 50}
+  },
+  {
+    "rules_revision": "qa-checkpoints-or-share-1",
+    "mode": "fixture",
+    "stop_rule": "or",
+    "checkpoints": [0],
+    "stop_share": {"basis": "on_time", "minimum_percent": 50}
+  },
+  {
+    "rules_revision": "qa-strict-deviation-1",
+    "mode": "fixture",
+    "stop_rule": "all_on_time",
+    "strict_deviation": {"distance_gt_m": 100, "duration_ge_s": 20}
+  }
+]

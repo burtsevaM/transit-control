@@ -1,18 +1,19 @@
 """Apply the baseline trip rules to observed stop and route facts."""
 
 from backend.analysis.gps_quality import _INPUT, _SCHEMA
+from backend.analysis.profiles import BASELINE_RULES_REVISION, evaluate_profiles
 from backend.analysis.schedule import assess_schedule
 from backend.analysis.stop_visits import DEFAULT_STOP_RADIUS_M, _analyze_stops_and_route
 from contracts.fixtures import JsonObject
 
-RULES_REVISION = "baseline-all-stops-1"
+RULES_REVISION = BASELINE_RULES_REVISION
 _RESULT = _INPUT.evolve(schema=_SCHEMA | {"$ref": "#/$defs/AnalysisResult"})
 _STOP_FIELDS = ("stop_id", "planned_at", "actual_at", "status")
 
 
 def analyze_trip(
     request: JsonObject, *, stop_radius_m: float = DEFAULT_STOP_RADIUS_M,
-    vehicle_id: str | None = None,
+    vehicle_id: str | None = None, profiles: list[JsonObject] | None = None,
 ) -> JsonObject:
     """Return the v1 analysis and local facts and settings for a repeatable run."""
     visits, route = _analyze_stops_and_route(request, stop_radius_m=stop_radius_m)
@@ -37,7 +38,7 @@ def analyze_trip(
         ),
     }
     _RESULT.validate(analysis)
-    return {
+    run = {
         "analysis": analysis,
         "schedule": schedule,
         "route": {key: route[key] for key in (
@@ -45,6 +46,9 @@ def analyze_trip(
             "settings", "gaps", "diagnostics",
         )},
     }
+    if profiles is not None:
+        run["profile_results"] = evaluate_profiles(run, profiles)
+    return run
 
 
 def assess_trip(
