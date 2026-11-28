@@ -10,10 +10,25 @@ _CHECKPOINT_MODES = ("checkpoints", "and", "or")
 _SHARE_MODES = ("stop_share", "and", "or")
 _CHECKPOINT_REASONS = {
     "missed": "подтверждён пропуск",
-    "unknown": "недостаточно данных GPS для подтверждения посещения",
     "early": "посещение раньше допустимого времени",
     "late": "посещение позже допустимого времени",
 }
+_INSUFFICIENT_VISIT_GPS = "недостаточно данных GPS для подтверждения посещения"
+_UNKNOWN_VISIT_REASONS = {
+    "stop_zone_off_plan": "зона остановки не пересекает плановую линию",
+    "unresolved_stop_placement": "не удалось однозначно привязать остановку к плановой линии",
+    "ambiguous_stop_match": "по GPS нельзя однозначно определить, какая остановка пройдена",
+    "unresolved_observation_progress": "не удалось однозначно привязать GPS-отметки к маршруту",
+    "conflicting_visit_order": "порядок посещений по GPS расходится с планом",
+    "insufficient_visit_points": _INSUFFICIENT_VISIT_GPS,
+    "insufficient_observed_coverage": _INSUFFICIENT_VISIT_GPS,
+    "no_usable_observations": _INSUFFICIENT_VISIT_GPS,
+}
+
+
+def explain_unknown_visit(code: object) -> str:
+    """Explain an unknown visit, including saved facts without a known reason."""
+    return _UNKNOWN_VISIT_REASONS.get(code if isinstance(code, str) else "", "посещение не удалось подтвердить")
 
 
 def evaluate_profiles(run: JsonObject, profiles: list[JsonObject]) -> list[JsonObject]:
@@ -158,14 +173,17 @@ def _checkpoints(stops, indices):
         status = row["status"]
         schedule_status = row["schedule_status"]
         outcome = schedule_status if status == "visited" else status
+        reason = None
+        if status == "unknown":
+            reason = explain_unknown_visit(row.get("reason"))
+        elif outcome != "on_time":
+            reason = _CHECKPOINT_REASONS.get(outcome, "неизвестная оценка расписания")
         points.append({
             "stop_index": index,
             "stop_id": row["stop_id"],
             "status": status,
             "schedule_status": schedule_status,
-            "reason": None if outcome == "on_time" else _CHECKPOINT_REASONS.get(
-                outcome, "неизвестная оценка расписания",
-            ),
+            "reason": reason,
         })
     return {"passed": all(point["reason"] is None for point in points), "points": points}
 

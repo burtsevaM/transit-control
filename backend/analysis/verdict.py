@@ -1,7 +1,7 @@
 """Apply the baseline trip rules to observed stop and route facts."""
 
 from backend.analysis.gps_quality import _INPUT, _SCHEMA
-from backend.analysis.profiles import BASELINE_RULES_REVISION, evaluate_profiles
+from backend.analysis.profiles import BASELINE_RULES_REVISION, evaluate_profiles, explain_unknown_visit
 from backend.analysis.schedule import assess_schedule
 from backend.analysis.stop_visits import DEFAULT_STOP_RADIUS_M, _analyze_stops_and_route
 from contracts.fixtures import JsonObject
@@ -9,6 +9,13 @@ from contracts.fixtures import JsonObject
 RULES_REVISION = BASELINE_RULES_REVISION
 _RESULT = _INPUT.evolve(schema=_SCHEMA | {"$ref": "#/$defs/AnalysisResult"})
 _STOP_FIELDS = ("stop_id", "planned_at", "actual_at", "status")
+_ROUTE_LIMIT_REASONS = {
+    "long_gap": "Часть маршрута не удалось проверить из-за разрыва GPS.",
+    "implausible_transition": "Часть маршрута не удалось проверить из-за неправдоподобного перехода между GPS-отметками.",
+    "no_usable_observations": "Для проверки маршрута нет пригодных GPS-измерений.",
+    "accuracy_unreported": "Проверка коридора маршрута ограничена из-за неизвестной точности GPS.",
+    "accuracy_overlaps_corridor": "Погрешность GPS-измерений перекрывает границу коридора и ограничивает проверку маршрута.",
+}
 
 
 def analyze_trip(
@@ -29,13 +36,15 @@ def analyze_trip(
     plan = request["plan"]
     schedule = assess_schedule(plan, visits)
     events = route["events"]
+    assessment = assess_trip(plan, schedule, events, vehicle_id=vehicle_id, gps_quality=route["data_quality"])
+    limits = {gap["reason"] for gap in route["gaps"] if gap["quality"] == "unknown"}
+    limits.update(route["diagnostics"]["uncertain_points"].values())
+    assessment["reasons"].extend(message for code, message in _ROUTE_LIMIT_REASONS.items() if code in limits)
     analysis = {
         "mode": "computed",
         "processed": route["processed"],
         "events": events,
-        "assessment": assess_trip(
-            plan, schedule, events, vehicle_id=vehicle_id, gps_quality=route["data_quality"],
-        ),
+        "assessment": assessment,
     }
     _RESULT.validate(analysis)
     run = {
@@ -87,7 +96,7 @@ def assess_trip(
             failures.append(f"{label} — подтверждён пропуск остановки.")
         elif status == "unknown":
             has_unknown = True
-            failures.append(f"{label} — недостаточно данных GPS для подтверждения посещения.")
+            failures.append(f"{label} — {explain_unknown_visit(row.get('reason'))}.")
         else:
             raise ValueError(f"Unknown visit status at index {index}")
 

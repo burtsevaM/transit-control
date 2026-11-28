@@ -38,7 +38,7 @@ def manual_run(statuses, *, visit_revision="manual-stop-facts-2"):
             "trip_id": plan["trip_id"], "stop_index": index, "stop_id": stop["stop_id"],
             "status": "visited" if actual else status,
             "actual_at": actual, "evidence_ids": [f"fix-{index}"] if actual or status == "missed" else [],
-            "reason": None,
+            "reason": "insufficient_observed_coverage" if status == "unknown" else None,
         })
     schedule = assess_schedule(plan, visits)
     assessment = assess_trip(plan, schedule, [], vehicle_id="bus", gps_quality="sufficient")

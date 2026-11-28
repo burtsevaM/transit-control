@@ -3,17 +3,22 @@ import subprocess
 import sys
 import unittest
 from copy import deepcopy
+from datetime import datetime, timedelta
 from pathlib import Path
 
 from jsonschema import ValidationError
 
+from backend.analysis.profiles import evaluate_profiles
 from backend.analysis.schedule import assess_schedule
 from backend.analysis.verdict import analyze_trip, assess_trip
+from backend.simulation import simulate
+from contracts.fixtures import analysis_input
 
 
 ROOT = Path(__file__).resolve().parents[1]
 EXAMPLES = ROOT / "backend/analysis/examples"
 QA = ROOT / "validation/scenarios"
+SIM = ROOT / "data/simulation"
 
 
 def read_json(path):
@@ -23,6 +28,7 @@ def read_json(path):
 class VerdictTest(unittest.TestCase):
     def setUp(self):
         self.expectations = read_json(QA / "baseline-verdict.json")
+        self.report_expectations = read_json(QA / "verdict-report.json")
 
     def assert_verdict(self, run, expected):
         analysis = run["analysis"]
@@ -55,6 +61,8 @@ class VerdictTest(unittest.TestCase):
                     expected_stops = self.expectations["detour_stops"]
                     self.assertEqual([row["actual_at"] for row in stops], expected_stops["actual_at"])
                     self.assertEqual([row["evidence_ids"] for row in stops], expected_stops["evidence_ids"])
+                    reasons = run["analysis"]["assessment"]["reasons"]
+                    self.assertTrue(set(reasons).isdisjoint(self.report_expectations["route_reasons"].values()))
                 if case["event_count"]:
                     event = run["analysis"]["events"][0]
                     wanted = detour["event"]
@@ -81,6 +89,109 @@ class VerdictTest(unittest.TestCase):
                 run = analyze_trip(truncated, stop_radius_m=radius)
                 self.assert_verdict(run, expected)
                 self.assertEqual(run["analysis"]["events"], complete["analysis"]["events"])
+
+    def test_unknown_stop_reasons_in_baseline_and_saved_checkpoint(self):
+        request = read_json(EXAMPLES / "verdict-detour.json")
+        case = self.report_expectations["off_plan_stop"]
+        request["plan"]["stops"][1]["position"][1] += case["latitude_offset_deg"]
+        checkpoint = {
+            "rules_revision": "qa-end-checkpoint-1", "mode": "fixture",
+            "stop_rule": "checkpoints", "checkpoints": [1],
+        }
+        run = analyze_trip(request, profiles=[checkpoint])
+        self.assert_verdict(run, case)
+        stop = run["schedule"]["stops"][1]
+        self.assertEqual(stop["reason"], "stop_zone_off_plan")
+        point = run["profile_results"][0]["criteria"]["checkpoints"]["points"][0]
+        self.assertEqual(point["reason"], case["reason"])
+        self.assertEqual(run["profile_results"][0]["assessment"]["verdict"], "fail")
+        self.assertEqual(run["profile_results"], evaluate_profiles(json.loads(json.dumps(run)), [checkpoint]))
+
+        for code, reason in self.report_expectations["saved_stop_reasons"].items():
+            with self.subTest(code=code):
+                saved = deepcopy(run)
+                saved_stop = saved["schedule"]["stops"][1]
+                if code == "reason_omitted":
+                    del saved_stop["reason"]
+                else:
+                    saved_stop["reason"] = code
+                assessment = assess_trip(
+                    request["plan"], saved["schedule"], saved["analysis"]["events"],
+                    vehicle_id="bus-01", gps_quality="sufficient",
+                )
+                self.assertEqual(assessment["verdict"], "fail")
+                self.assertIn(f"Остановка 2 (end) — {reason}.", assessment["reasons"])
+                saved["analysis"]["assessment"] = assessment
+                [profile] = evaluate_profiles(saved, [checkpoint])
+                self.assertEqual(profile["criteria"]["checkpoints"]["points"][0]["reason"], reason)
+
+    def test_reports_confirmed_detour_and_gap_in_the_same_trip(self):
+        case = self.report_expectations["detour_with_later_gap"]
+        request = read_json(EXAMPLES / "verdict-detour.json")
+        complete = analyze_trip(request)
+        request["observations"] = [
+            fix for fix in request["observations"] if fix["observation_id"] not in case["removed_observation_ids"]
+        ]
+        delay = timedelta(seconds=case["terminal_delay_s"])
+        for fix in request["observations"][-2:]:
+            fix["measured_at"] = (datetime.fromisoformat(fix["measured_at"]) + delay).isoformat()
+        run = analyze_trip(request)
+        self.assert_verdict(run, case)
+        self.assertEqual(run["analysis"]["events"], complete["analysis"]["events"])
+        self.assertEqual(run["route"]["gaps"], [case["gap"]])
+
+    def test_reports_accuracy_overlapping_the_corridor_boundary(self):
+        request = read_json(EXAMPLES / "verdict-detour.json")
+        for fix in request["observations"][2:4]:
+            fix["accuracy_m"] = 40
+        run = analyze_trip(request)
+        self.assertEqual(run["route"]["gaps"], [])
+        self.assertEqual(set(run["route"]["diagnostics"]["uncertain_points"].values()), {"accuracy_overlaps_corridor"})
+        self.assertEqual(run["analysis"]["events"], [])
+        self.assertIn(
+            self.report_expectations["route_reasons"]["accuracy_overlaps_corridor"],
+            run["analysis"]["assessment"]["reasons"],
+        )
+
+    def test_surgut_report_matches_separate_sim_expectations(self):
+        qa = self.report_expectations["surgut"]
+        base = read_json(SIM / "surgut-input.json")
+        self.assertEqual(base["config"]["seed"], qa["seed"])
+        self.assertEqual(base["config"]["model_start_at"], qa["model_start_at"])
+        plan = next(plan for plan in base["plans"] if plan["trip_id"] == qa["trip_id"])
+        physical_detours = []
+        for case in qa["cases"]:
+            with self.subTest(case=case["id"]):
+                variant = deepcopy(base)
+                variant["config"]["scenario"] = [
+                    effect for effect in base["config"]["scenario"] if effect["kind"] not in case["removed_effects"]
+                ]
+                if case["known_accuracy"]:
+                    variant["config"]["scenario"].append(qa["known_accuracy_effect"])
+                simulation = simulate(variant)
+                truth = next(trip for trip in simulation["ground_truth"] if trip["trip_id"] == qa["trip_id"])
+                physical = [event for event in truth["executed_events"] if event["kind"] == "route_deviation"]
+                self.assertEqual(len(physical), case["physical_event_count"])
+                if physical:
+                    physical_detours.append(physical)
+                request = analysis_input(plan, simulation["deliveries"])
+                if case["id"] == "saved":
+                    self.assertEqual(request, read_json(SIM / "example/analysis-input.json"))
+                expected_accuracy = 0 if case["known_accuracy"] else None
+                self.assertTrue(all(fix["accuracy_m"] == expected_accuracy for fix in request["observations"]))
+                original = deepcopy(request)
+                run = analyze_trip(request)
+                self.assert_verdict(run, qa["expected_assessment"] | case)
+                self.assertEqual(request, original)
+                self.assertEqual(run["route"]["gaps"], [qa["gap"]] if case["has_gap"] else [])
+                report_reasons = run["analysis"]["assessment"]["reasons"]
+                route_reasons = self.report_expectations["route_reasons"]
+                self.assertEqual(
+                    [reason for reason in report_reasons if reason in route_reasons.values()],
+                    [route_reasons[code] for code in case["route_limits"]],
+                )
+        self.assertEqual(len(physical_detours), 4)
+        self.assertTrue(all(detour == physical_detours[0] for detour in physical_detours))
 
     def test_schedule_boundaries_and_repeated_stop_id(self):
         case = read_json(QA / "schedule.json")
@@ -136,6 +247,10 @@ class VerdictTest(unittest.TestCase):
             "statuses": ["unknown"] * 3, "deltas_s": [None] * 3, "event_count": 0,
         })
         self.assertEqual(run["analysis"]["assessment"]["vehicle_id"], "bus")
+        self.assertIn(
+            self.report_expectations["route_reasons"]["no_usable_observations"],
+            run["analysis"]["assessment"]["reasons"],
+        )
         processed = run["analysis"]["processed"]
         self.assertEqual(len(processed), 1)
         self.assertEqual(processed[0]["quality"], "unknown")
@@ -171,6 +286,18 @@ class VerdictTest(unittest.TestCase):
         self.assertEqual(analysis["assessment"]["stop_coverage"], 0)
         self.assertEqual(analysis["assessment"]["data_quality"], "partial")
         self.assertEqual(analysis["assessment"]["verdict"], "fail")
+
+    def test_implausible_transition_explains_missing_route_evidence(self):
+        request = read_json(EXAMPLES / "verdict-detour.json")
+        first, last = request["observations"][0], request["observations"][-1]
+        request["observations"] = [first, last | {"measured_at": "2026-11-28T08:00:00Z"}]
+        run = analyze_trip(request)
+        [gap] = run["route"]["gaps"]
+        self.assertEqual((gap["quality"], gap["reason"]), ("unknown", "implausible_transition"))
+        self.assertIn(
+            self.report_expectations["route_reasons"]["implausible_transition"],
+            run["analysis"]["assessment"]["reasons"],
+        )
 
     def test_local_cli_outputs_v1_and_optional_replay_facts(self):
         path = EXAMPLES / "verdict-detour.json"
