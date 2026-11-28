@@ -1,0 +1,30 @@
+{
+  "case_id": "observed-detour",
+  "input": "backend/analysis/examples/observed-detour.json",
+  "settings": {
+    "exit_distance_m": 150,
+    "return_distance_m": 150,
+    "min_outside_s": 10,
+    "min_outside_points": 2,
+    "min_return_points": 2
+  },
+  "event_count": 1,
+  "unobservable_event_count": 0,
+  "event": {
+    "trip_id": "detector-demo",
+    "kind": "route_deviation",
+    "start_at": "2026-11-28T08:00:10+00:00",
+    "end_at": "2026-11-28T08:00:30+00:00",
+    "duration_s": 20,
+    "max_distance_m": 180,
+    "route_part_id": "straight-west",
+    "evidence_ids": ["out-1", "out-2", "return-1", "return-2"]
+  },
+  "distance_tolerance_m": 0.01,
+  "hidden_case": {
+    "visible_ids": ["entry", "return-2"],
+    "event_count": 0,
+    "unobservable_event_count": 1,
+    "gap": ["2026-11-28T08:00:00+00:00", "2026-11-28T08:00:40+00:00"]
+  }
+}

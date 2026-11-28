@@ -1,0 +1,55 @@
+{
+  "plan": {
+    "trip_id": "detector-demo",
+    "route_id": "straight",
+    "city_id": "synthetic",
+    "revision": "plan-1",
+    "road_ids": [
+      "straight-west",
+      "straight-east"
+    ],
+    "coordinates": [
+      [
+        0.0,
+        0.0
+      ],
+      [
+        0.001347472926179282,
+        0.0
+      ],
+      [
+        0.005389891704717128,
+        0.0
+      ]
+    ],
+    "stops": [
+      {
+        "stop_id": "start",
+        "name": "start",
+        "position": [
+          0.0,
+          0.0
+        ],
+        "arrival_at": "2026-11-28T08:00:00Z",
+        "departure_at": "2026-11-28T08:00:00Z"
+      },
+      {
+        "stop_id": "end",
+        "name": "end",
+        "position": [
+          0.005389891704717128,
+          0.0
+        ],
+        "arrival_at": "2026-11-28T08:00:50Z",
+        "departure_at": "2026-11-28T08:00:50Z"
+      }
+    ]
+  },
+  "observations": [
+    {"observation_id": "entry", "vehicle_id": "bus-01", "trip_id": "detector-demo", "measured_at": "2026-11-28T08:00:00Z", "position": [0.0, 0.0], "speed_kmh": null, "heading_deg": null, "accuracy_m": 5},
+    {"observation_id": "out-1", "vehicle_id": "bus-01", "trip_id": "detector-demo", "measured_at": "2026-11-28T08:00:10Z", "position": [0.0005389891704717128, 0.0016278650586862894], "speed_kmh": null, "heading_deg": null, "accuracy_m": 5},
+    {"observation_id": "out-2", "vehicle_id": "bus-01", "trip_id": "detector-demo", "measured_at": "2026-11-28T08:00:20Z", "position": [0.0010779783409434259, 0.0016278650586862894], "speed_kmh": null, "heading_deg": null, "accuracy_m": 5},
+    {"observation_id": "return-1", "vehicle_id": "bus-01", "trip_id": "detector-demo", "measured_at": "2026-11-28T08:00:30Z", "position": [0.0016169675114151385, 0.0], "speed_kmh": null, "heading_deg": null, "accuracy_m": 5},
+    {"observation_id": "return-2", "vehicle_id": "bus-01", "trip_id": "detector-demo", "measured_at": "2026-11-28T08:00:40Z", "position": [0.0021559566818868518, 0.0], "speed_kmh": null, "heading_deg": null, "accuracy_m": 5}
+  ]
+}

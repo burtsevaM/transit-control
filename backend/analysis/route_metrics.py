@@ -1,5 +1,7 @@
 """Measure a GPS position against a directed route."""
 
+from itertools import pairwise
+
 from pyproj import Transformer
 from shapely import LineString, Point, distance, line_locate_point
 
@@ -15,6 +17,42 @@ def measure_route_positions(
     coordinates: list[list[int | float]], positions: list[list[int | float]]
 ) -> list[tuple[float, float]]:
     """Measure several positions using the same projected route."""
+    line, projection = _project_route(coordinates)
+    return [
+        _measure_projected(line, Point(projection.transform(*position, errcheck=True)))
+        for position in positions
+    ]
+
+
+def locate_route_parts(plan: dict, positions: list) -> list[str]:
+    """Locate the nearest plan part to each event's first outside observation."""
+    if not positions:
+        return []
+    road_ids = plan["road_ids"]
+    if len(road_ids) == 1:
+        return [road_ids[0]] * len(positions)
+
+    line, projection = _project_route(plan["coordinates"])
+    segments = [LineString(pair) for pair in pairwise(line.coords)]
+    # shortcut: v1 cannot link a multi-vertex road to its span without road geometry.
+    # Use a shape reference until SIM and the consumers agree on a shared mapping.
+    parts = road_ids if len(road_ids) == len(segments) else [
+        f"shape-segment:{index}" for index in range(len(segments))
+    ]
+    return [
+        parts[_nearest_segment(segments, Point(projection.transform(*position, errcheck=True)))]
+        for position in positions
+    ]
+
+
+def _nearest_segment(segments, point):
+    candidates = [
+        (segment.distance(point), index) for index, segment in enumerate(segments) if segment.length
+    ]
+    return min(candidates)[1] if candidates else 0
+
+
+def _project_route(coordinates):
     origin_lon, origin_lat = coordinates[0]
     projection = Transformer.from_crs(
         "EPSG:4326",
@@ -23,11 +61,7 @@ def measure_route_positions(
     )
     longitudes, latitudes = zip(*coordinates, strict=True)
     eastings, northings = projection.transform(longitudes, latitudes, errcheck=True)
-    line = LineString(zip(eastings, northings, strict=True))
-    return [
-        _measure_projected(line, Point(projection.transform(*position, errcheck=True)))
-        for position in positions
-    ]
+    return LineString(zip(eastings, northings, strict=True)), projection
 
 
 def _measure_projected(line: LineString, point: Point) -> tuple[float, float]:
