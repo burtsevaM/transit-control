@@ -25,7 +25,17 @@ def _distance_m(start: Position, end: Position, *, geodesic: bool = False) -> fl
     return _geod_segment(start, end)[2] if geodesic else hypot(*vector(start, end))
 
 
-def _seg_bbox(a: Position, b: Position, margin_m: float) -> tuple[float, float, float, float] | None:
+def _seg_bbox(a, b, margin_m, geodesic_length_m=None):
+    if geodesic_length_m is not None:
+        # A disk around the first endpoint encloses the arc, including its latitude extremum.
+        lat_margin = (geodesic_length_m + margin_m) / 110_000 + 1e-8
+        polar_lat = abs(a[1]) + lat_margin
+        if polar_lat >= 90:
+            return None
+        lon_margin = lat_margin / cos(radians(polar_lat))
+        if abs(a[0]) + lon_margin >= 180:
+            return None
+        return a[0] - lon_margin, a[1] - lat_margin, a[0] + lon_margin, a[1] + lat_margin
     if abs(b[0] - a[0]) > 180:
         return None
     margin_lat = margin_m / 110_000.0 + 1e-5
@@ -46,6 +56,13 @@ def vector(start: Position, end: Position, *, reference_lat: float | None = None
         delta_lon = (delta_lon + 180) % 360 - 180
     latitude = (lat + end_lat) / 2 if reference_lat is None else reference_lat
     return delta_lon * METERS_PER_DEGREE * cos(radians(latitude)), (end_lat - lat) * METERS_PER_DEGREE
+
+
+def _tangent_vector(origin, point, geodesic):
+    if geodesic:
+        bearing, _, length = _geod_segment(origin, point)
+        return length * sin(radians(bearing)), length * cos(radians(bearing))
+    return vector(origin, point, reference_lat=origin[1])
 
 
 def interpolate(start: Position, end: Position, fraction: float) -> Position:
@@ -161,13 +178,14 @@ class Path:
     def off_plan(self, planned: "Path", *, stats: dict[str, int] | None = None) -> list[tuple[float, float]]:
         """Return distances travelled outside the planned line, across any vertex subdivision."""
         reference = list(zip(planned.points, planned.points[1:]))
-        ref_boxes = [_seg_bbox(left, right, TRACE_EPSILON_M) for left, right in reference]
+        ref_boxes = [_seg_bbox(left, right, TRACE_EPSILON_M, planned._seg_geod[i][2] if planned.geodesic else None)
+                     for i, (left, right) in enumerate(reference)]
         spans = []
         pair_checks = 0
         total_pairs = (len(self.points) - 1) * len(reference)
         for index, (start, end) in enumerate(zip(self.points, self.points[1:])):
-            seg_box = _seg_bbox(start, end, TRACE_EPSILON_M)
-            east, north = vector(start, end, reference_lat=start[1])
+            seg_box = _seg_bbox(start, end, TRACE_EPSILON_M, self._seg_geod[index][2] if self.geodesic else None)
+            east, north = _tangent_vector(start, end, self.geodesic)
             squared = east * east + north * north
             cross_limit = TRACE_EPSILON_M * hypot(east, north)
             on_plan = []
@@ -177,8 +195,8 @@ class Path:
                             or seg_box[3] < ref_box[1] or ref_box[3] < seg_box[1]):
                         continue
                 pair_checks += 1
-                first_east, first_north = vector(start, left, reference_lat=start[1])
-                last_east, last_north = vector(start, right, reference_lat=start[1])
+                first_east, first_north = _tangent_vector(start, left, self.geodesic)
+                last_east, last_north = _tangent_vector(start, right, self.geodesic)
                 if (abs(east * first_north - north * first_east) > cross_limit
                         or abs(east * last_north - north * last_east) > cross_limit):
                     continue
@@ -258,9 +276,13 @@ def project_stops_to_path(
             for span_start, span_end in spans:
                 for error, dist in _project_onto_path(path, road_pos, span_start, span_end):
                     if error <= snap_radius_m:
-                        if idx == 0 and dist <= snap_radius_m:
+                        if idx == 0:
+                            if dist > snap_radius_m:
+                                continue
                             dist = 0.0
-                        elif idx == len(stops) - 1 and path.length - dist <= snap_radius_m:
+                        elif idx == len(stops) - 1:
+                            if path.length - dist > snap_radius_m:
+                                continue
                             dist = path.length
                         matches.append((error, dist))
             if not matches:

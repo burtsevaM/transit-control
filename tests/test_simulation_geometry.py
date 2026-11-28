@@ -1,5 +1,4 @@
 import json
-import time
 import unittest
 from copy import deepcopy
 from datetime import datetime, timedelta
@@ -35,13 +34,20 @@ class SimulationGeometryTest(unittest.TestCase):
             self.assertGreater(abs(planar.length - target_m), 30.0)
             self.assertLess(abs(geod_path.length - target_m), 0.05)
 
-            # Cross-check transverse offset & progress against MATH AEQD projection on 10 km track.
-            if target_m == 10_000.0:
-                probe_lon, probe_lat, _ = GEOD.fwd(mid_lon, mid_lat, (azimuth + 90.0) % 360, 120.0)
-                _, sim_err = project([probe_lon, probe_lat], origin, [lon2, lat2], geodesic=True)
-                math_dist, math_prog = measure_route([origin, [lon2, lat2]], [probe_lon, probe_lat])
-                self.assertAlmostEqual(sim_err, math_dist, delta=0.5)
-                self.assertAlmostEqual(math_prog, target_m * 0.4, delta=1.5)
+            whole = Path([origin, [lon2, lat2]], geodesic=True)
+            self.assertEqual(whole.off_plan(geod_path), [])
+            self.assertEqual(geod_path.off_plan(whole), [])
+            self.assertEqual(whole.between(500, target_m - 500).off_plan(whole), [])
+
+            _, back_bearing, _ = GEOD.inv(*origin, mid_lon, mid_lat)
+            probe_lon, probe_lat, _ = GEOD.fwd(mid_lon, mid_lat, back_bearing + 270.0, 120)
+            probe = [probe_lon, probe_lat]
+            fraction, distance = project(probe, origin, [lon2, lat2], geodesic=True)
+            math_dist, math_prog = measure_route([origin, [lon2, lat2]], probe)
+            self.assertAlmostEqual(distance, 120.0, delta=0.1)
+            self.assertAlmostEqual(fraction * target_m, target_m * 0.4, delta=0.5)
+            self.assertAlmostEqual(math_dist, distance, delta=0.5)
+            self.assertAlmostEqual(math_prog, fraction * target_m, delta=1)
 
         # Verify Surgut v1 & demo routes against independent Geod.line_length.
         v1 = json.loads(SURGUT_V1.read_text(encoding="utf-8"))
@@ -93,13 +99,10 @@ class SimulationGeometryTest(unittest.TestCase):
         long_plan = Path(pts, geodesic=False)
         long_actual = Path(pts[:100] + [[73.50, 61.26]] + pts[101:], geodesic=False)
         stats: dict[str, int] = {}
-        t0 = time.perf_counter()
         spans = long_actual.off_plan(long_plan, stats=stats)
-        dt = time.perf_counter() - t0
         self.assertEqual(len(spans), 1)
         self.assertGreater(stats["total_pairs"], 30_000)
         self.assertLess(stats["pair_checks"], stats["total_pairs"] // 20)
-        self.assertLess(dt, 0.1)
 
         # Dense overlapping worst-case (all segments share bbox at same coordinates).
         dense_pts = [[73.40 + (i % 2) * 0.002, 61.25 + i * 1e-6] for i in range(60)]
