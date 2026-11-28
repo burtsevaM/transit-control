@@ -1,0 +1,17 @@
+{
+  "seed": 42,
+  "vehicle_count": 1,
+  "model_start_at": "2026-11-28T08:00:00Z",
+  "sample_interval_s": 10,
+  "inputs": {
+    "cartography": "fixture-roads-1",
+    "trip_plan": "fixture-plan-1",
+    "simulator": "fixture-sim-1",
+    "analyzer": "fixture-math-1",
+    "assessment_rules": "fixture-rules-1"
+  },
+  "scenario": [
+    {"vehicle_id": "bus-01", "kind": "route_deviation", "start_at": "2026-11-28T08:00:10Z", "end_at": "2026-11-28T08:00:30Z"},
+    {"vehicle_id": "bus-01", "kind": "gps_loss", "start_at": "2026-11-28T08:00:20Z", "end_at": "2026-11-28T08:00:30Z"}
+  ]
+}

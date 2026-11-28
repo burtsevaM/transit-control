@@ -1,14 +1,14 @@
 {
-  "trip_id": "TRIP-01",
-  "seed": 7,
-  "true_track": [
-    {"timestamp": "2026-11-28T06:00:00Z", "longitude": 73.3900, "latitude": 61.2500},
-    {"timestamp": "2026-11-28T06:00:38Z", "longitude": 73.3922, "latitude": 61.2509},
-    {"timestamp": "2026-11-28T06:01:18Z", "longitude": 73.3965, "latitude": 61.2500},
-    {"timestamp": "2026-11-28T06:02:03Z", "longitude": 73.3975, "latitude": 61.2500}
+  "trip_id": "trip-01",
+  "positions": [
+    {"model_at": "2026-11-28T08:00:00Z", "position": [73.3900, 61.2500]},
+    {"model_at": "2026-11-28T08:00:10Z", "position": [73.3930, 61.2505]},
+    {"model_at": "2026-11-28T08:00:20Z", "position": [73.3945, 61.2505]},
+    {"model_at": "2026-11-28T08:00:30Z", "position": [73.3955, 61.2500]},
+    {"model_at": "2026-11-28T08:00:40Z", "position": [73.3975, 61.2500]}
   ],
-  "events": [
-    {"type": "route_deviation", "start_at": "2026-11-28T06:00:38Z", "end_at": "2026-11-28T06:01:18Z"}
-  ],
-  "reference_verdict": "fail"
+  "executed_events": [
+    {"vehicle_id": "bus-01", "kind": "route_deviation", "start_at": "2026-11-28T08:00:10Z", "end_at": "2026-11-28T08:00:30Z"},
+    {"vehicle_id": "bus-01", "kind": "gps_loss", "start_at": "2026-11-28T08:00:20Z", "end_at": "2026-11-28T08:00:30Z"}
+  ]
 }

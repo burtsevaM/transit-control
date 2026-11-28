@@ -1,0 +1,12 @@
+{
+  "trip_id": "trip-01",
+  "route_id": "route-01",
+  "city_id": "fixture-city",
+  "revision": "fixture-plan-1",
+  "road_ids": ["main-west", "main-center", "main-east"],
+  "coordinates": [[73.3900, 61.2500], [73.3920, 61.2500], [73.3955, 61.2500], [73.3975, 61.2500]],
+  "stops": [
+    {"stop_id": "start", "name": "Начальная", "position": [73.3900, 61.2500], "arrival_at": "2026-11-28T08:00:00Z", "departure_at": "2026-11-28T08:00:00Z"},
+    {"stop_id": "end", "name": "Конечная", "position": [73.3975, 61.2500], "arrival_at": "2026-11-28T08:00:40Z", "departure_at": "2026-11-28T08:00:45Z"}
+  ]
+}

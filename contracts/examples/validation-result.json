@@ -1,0 +1,8 @@
+{
+  "mode": "fixture",
+  "case_id": "detour-with-gap",
+  "method": "hand-authored-example",
+  "metrics": [{"name": "matched_events", "value": 1, "unit": "event"}],
+  "findings": ["Пример результата сравнения задан вручную."],
+  "conditions": "Один синтетический рейс с объездом и одним пропуском GPS."
+}

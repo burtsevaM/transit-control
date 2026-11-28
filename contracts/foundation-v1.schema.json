@@ -1,0 +1,378 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Transit Control foundation v1",
+  "$ref": "#/$defs/DemoSnapshot",
+  "$defs": {
+    "Text": {"type": "string", "minLength": 1},
+    "Time": {"type": "string", "format": "date-time"},
+    "Distance": {"type": "number", "minimum": 0},
+    "Duration": {"type": "number", "minimum": 0},
+    "Position": {
+      "type": "array",
+      "prefixItems": [
+        {"type": "number", "minimum": -180, "maximum": 180},
+        {"type": "number", "minimum": -90, "maximum": 90}
+      ],
+      "minItems": 2,
+      "maxItems": 2
+    },
+    "LineString": {"type": "array", "items": {"$ref": "#/$defs/Position"}, "minItems": 2},
+    "Mode": {"enum": ["fixture", "computed"]},
+    "Road": {
+      "type": "object",
+      "properties": {
+        "road_id": {"$ref": "#/$defs/Text"},
+        "from_node": {"$ref": "#/$defs/Text"},
+        "to_node": {"$ref": "#/$defs/Text"},
+        "coordinates": {"$ref": "#/$defs/LineString"}
+      },
+      "required": ["road_id", "from_node", "to_node", "coordinates"],
+      "additionalProperties": false
+    },
+    "Building": {
+      "type": "object",
+      "properties": {
+        "building_id": {"$ref": "#/$defs/Text"},
+        "outline": {"type": "array", "items": {"$ref": "#/$defs/Position"}, "minItems": 4},
+        "height_m": {"anyOf": [{"$ref": "#/$defs/Distance"}, {"type": "null"}]}
+      },
+      "required": ["building_id", "outline", "height_m"],
+      "additionalProperties": false
+    },
+    "Cartography": {
+      "type": "object",
+      "properties": {
+        "city_id": {"$ref": "#/$defs/Text"},
+        "revision": {"$ref": "#/$defs/Text"},
+        "source": {"$ref": "#/$defs/Text"},
+        "roads": {"type": "array", "items": {"$ref": "#/$defs/Road"}, "minItems": 1},
+        "buildings": {"type": "array", "items": {"$ref": "#/$defs/Building"}}
+      },
+      "required": ["city_id", "revision", "source", "roads", "buildings"],
+      "additionalProperties": false
+    },
+    "PlannedStop": {
+      "type": "object",
+      "properties": {
+        "stop_id": {"$ref": "#/$defs/Text"},
+        "name": {"$ref": "#/$defs/Text"},
+        "position": {"$ref": "#/$defs/Position"},
+        "arrival_at": {"$ref": "#/$defs/Time"},
+        "departure_at": {"$ref": "#/$defs/Time"}
+      },
+      "required": ["stop_id", "name", "position", "arrival_at", "departure_at"],
+      "additionalProperties": false
+    },
+    "TripPlan": {
+      "type": "object",
+      "properties": {
+        "trip_id": {"$ref": "#/$defs/Text"},
+        "route_id": {"$ref": "#/$defs/Text"},
+        "city_id": {"$ref": "#/$defs/Text"},
+        "revision": {"$ref": "#/$defs/Text"},
+        "road_ids": {"type": "array", "items": {"$ref": "#/$defs/Text"}, "minItems": 1},
+        "coordinates": {"$ref": "#/$defs/LineString"},
+        "stops": {"type": "array", "items": {"$ref": "#/$defs/PlannedStop"}, "minItems": 2}
+      },
+      "required": ["trip_id", "route_id", "city_id", "revision", "road_ids", "coordinates", "stops"],
+      "additionalProperties": false
+    },
+    "ScenarioEvent": {
+      "type": "object",
+      "properties": {
+        "vehicle_id": {"$ref": "#/$defs/Text"},
+        "kind": {"$ref": "#/$defs/Text"},
+        "start_at": {"$ref": "#/$defs/Time"},
+        "end_at": {"$ref": "#/$defs/Time"},
+        "parameters": {"type": "object"}
+      },
+      "required": ["vehicle_id", "kind", "start_at", "end_at"],
+      "additionalProperties": false
+    },
+    "ExperimentConfig": {
+      "type": "object",
+      "properties": {
+        "seed": {"type": "integer"},
+        "vehicle_count": {"type": "integer", "minimum": 1},
+        "model_start_at": {"$ref": "#/$defs/Time"},
+        "sample_interval_s": {"type": "number", "exclusiveMinimum": 0},
+        "inputs": {
+          "type": "object",
+          "properties": {
+            "cartography": {"$ref": "#/$defs/Text"},
+            "trip_plan": {"$ref": "#/$defs/Text"},
+            "simulator": {"$ref": "#/$defs/Text"},
+            "analyzer": {"$ref": "#/$defs/Text"},
+            "assessment_rules": {"$ref": "#/$defs/Text"}
+          },
+          "required": ["cartography", "trip_plan", "simulator", "analyzer", "assessment_rules"],
+          "additionalProperties": false
+        },
+        "scenario": {"type": "array", "items": {"$ref": "#/$defs/ScenarioEvent"}}
+      },
+      "required": ["seed", "vehicle_count", "model_start_at", "sample_interval_s", "inputs", "scenario"],
+      "additionalProperties": false
+    },
+    "ExperimentState": {
+      "type": "object",
+      "properties": {
+        "experiment_id": {"$ref": "#/$defs/Text"},
+        "replay_key": {"anyOf": [{"$ref": "#/$defs/Text"}, {"type": "null"}]},
+        "status": {"enum": ["ready", "running", "paused", "completed", "failed"]},
+        "model_at": {"$ref": "#/$defs/Time"},
+        "playback_rate": {"type": "number", "exclusiveMinimum": 0},
+        "config": {"$ref": "#/$defs/ExperimentConfig"}
+      },
+      "required": ["experiment_id", "replay_key", "status", "model_at", "playback_rate", "config"],
+      "additionalProperties": false
+    },
+    "ExperimentCommand": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {"command": {"const": "start"}, "config": {"$ref": "#/$defs/ExperimentConfig"}},
+          "required": ["command", "config"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {"command": {"const": "replay"}, "replay_key": {"$ref": "#/$defs/Text"}},
+          "required": ["command", "replay_key"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "command": {"enum": ["pause", "resume"]},
+            "experiment_id": {"$ref": "#/$defs/Text"}
+          },
+          "required": ["command", "experiment_id"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "command": {"const": "seek"},
+            "experiment_id": {"$ref": "#/$defs/Text"},
+            "model_at": {"$ref": "#/$defs/Time"}
+          },
+          "required": ["command", "experiment_id", "model_at"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "command": {"const": "set_rate"},
+            "experiment_id": {"$ref": "#/$defs/Text"},
+            "playback_rate": {"type": "number", "exclusiveMinimum": 0}
+          },
+          "required": ["command", "experiment_id", "playback_rate"],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "Observation": {
+      "type": "object",
+      "properties": {
+        "observation_id": {"$ref": "#/$defs/Text"},
+        "vehicle_id": {"$ref": "#/$defs/Text"},
+        "trip_id": {"$ref": "#/$defs/Text"},
+        "measured_at": {"$ref": "#/$defs/Time"},
+        "position": {"$ref": "#/$defs/Position"},
+        "speed_kmh": {"anyOf": [{"type": "number", "minimum": 0}, {"type": "null"}]},
+        "heading_deg": {"anyOf": [{"type": "number", "minimum": 0, "exclusiveMaximum": 360}, {"type": "null"}]},
+        "accuracy_m": {"anyOf": [{"$ref": "#/$defs/Distance"}, {"type": "null"}]}
+      },
+      "required": ["observation_id", "vehicle_id", "trip_id", "measured_at", "position", "speed_kmh", "heading_deg", "accuracy_m"],
+      "additionalProperties": false
+    },
+    "Delivery": {
+      "type": "object",
+      "properties": {
+        "received_at": {"$ref": "#/$defs/Time"},
+        "observation": {"$ref": "#/$defs/Observation"}
+      },
+      "required": ["received_at", "observation"],
+      "additionalProperties": false
+    },
+    "Telemetry": {"type": "array", "items": {"$ref": "#/$defs/Delivery"}},
+    "ProcessedObservation": {
+      "type": "object",
+      "properties": {
+        "observation_id": {"anyOf": [{"$ref": "#/$defs/Text"}, {"type": "null"}]},
+        "model_at": {"$ref": "#/$defs/Time"},
+        "position": {"anyOf": [{"$ref": "#/$defs/Position"}, {"type": "null"}]},
+        "quality": {"enum": ["observed", "estimated", "unknown"]},
+        "distance_to_route_m": {"anyOf": [{"$ref": "#/$defs/Distance"}, {"type": "null"}]}
+      },
+      "required": ["observation_id", "model_at", "position", "quality", "distance_to_route_m"],
+      "additionalProperties": false,
+      "if": {"properties": {"quality": {"const": "unknown"}}},
+      "then": {"properties": {"position": {"type": "null"}, "distance_to_route_m": {"type": "null"}}},
+      "else": {"properties": {"position": {"$ref": "#/$defs/Position"}}}
+    },
+    "DetectedEvent": {
+      "type": "object",
+      "properties": {
+        "event_id": {"$ref": "#/$defs/Text"},
+        "trip_id": {"$ref": "#/$defs/Text"},
+        "kind": {"const": "route_deviation"},
+        "start_at": {"$ref": "#/$defs/Time"},
+        "end_at": {"$ref": "#/$defs/Time"},
+        "duration_s": {"$ref": "#/$defs/Duration"},
+        "max_distance_m": {"$ref": "#/$defs/Distance"},
+        "route_part_id": {"$ref": "#/$defs/Text"},
+        "evidence_ids": {"type": "array", "items": {"$ref": "#/$defs/Text"}, "minItems": 1}
+      },
+      "required": ["event_id", "trip_id", "kind", "start_at", "end_at", "duration_s", "max_distance_m", "route_part_id", "evidence_ids"],
+      "additionalProperties": false
+    },
+    "StopVisit": {
+      "type": "object",
+      "properties": {
+        "stop_id": {"$ref": "#/$defs/Text"},
+        "planned_at": {"$ref": "#/$defs/Time"},
+        "actual_at": {"anyOf": [{"$ref": "#/$defs/Time"}, {"type": "null"}]},
+        "status": {"enum": ["visited", "missed", "unknown"]}
+      },
+      "required": ["stop_id", "planned_at", "actual_at", "status"],
+      "additionalProperties": false
+    },
+    "TripAssessment": {
+      "type": "object",
+      "properties": {
+        "trip_id": {"$ref": "#/$defs/Text"},
+        "vehicle_id": {"$ref": "#/$defs/Text"},
+        "rules_revision": {"$ref": "#/$defs/Text"},
+        "stops": {"type": "array", "items": {"$ref": "#/$defs/StopVisit"}},
+        "stop_coverage": {"type": "number", "minimum": 0, "maximum": 1},
+        "event_ids": {"type": "array", "items": {"$ref": "#/$defs/Text"}},
+        "verdict": {"enum": ["pass", "fail"]},
+        "reasons": {"type": "array", "items": {"$ref": "#/$defs/Text"}, "minItems": 1},
+        "data_quality": {"enum": ["sufficient", "partial", "insufficient"]}
+      },
+      "required": ["trip_id", "vehicle_id", "rules_revision", "stops", "stop_coverage", "event_ids", "verdict", "reasons", "data_quality"],
+      "additionalProperties": false
+    },
+    "GroundTruth": {
+      "type": "object",
+      "properties": {
+        "trip_id": {"$ref": "#/$defs/Text"},
+        "positions": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {"model_at": {"$ref": "#/$defs/Time"}, "position": {"$ref": "#/$defs/Position"}},
+            "required": ["model_at", "position"],
+            "additionalProperties": false
+          }
+        },
+        "executed_events": {"type": "array", "items": {"$ref": "#/$defs/ScenarioEvent"}}
+      },
+      "required": ["trip_id", "positions", "executed_events"],
+      "additionalProperties": false
+    },
+    "ControlExpectation": {
+      "type": "object",
+      "properties": {
+        "case_id": {"$ref": "#/$defs/Text"},
+        "trip_id": {"$ref": "#/$defs/Text"},
+        "event_count": {"type": "integer", "minimum": 0},
+        "event_kind": {"$ref": "#/$defs/Text"},
+        "expected_verdict": {"enum": ["pass", "fail"]},
+        "notes": {"$ref": "#/$defs/Text"}
+      },
+      "required": ["case_id", "trip_id", "event_count", "event_kind", "expected_verdict", "notes"],
+      "additionalProperties": false
+    },
+    "ValidationResult": {
+      "type": "object",
+      "properties": {
+        "mode": {"$ref": "#/$defs/Mode"},
+        "case_id": {"$ref": "#/$defs/Text"},
+        "method": {"$ref": "#/$defs/Text"},
+        "metrics": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "name": {"$ref": "#/$defs/Text"},
+              "value": {"type": "number"},
+              "unit": {"$ref": "#/$defs/Text"}
+            },
+            "required": ["name", "value", "unit"],
+            "additionalProperties": false
+          }
+        },
+        "findings": {"type": "array", "items": {"$ref": "#/$defs/Text"}},
+        "conditions": {"$ref": "#/$defs/Text"}
+      },
+      "required": ["mode", "case_id", "method", "metrics", "findings", "conditions"],
+      "additionalProperties": false
+    },
+    "SimulationInput": {
+      "type": "object",
+      "properties": {
+        "cartography": {"$ref": "#/$defs/Cartography"},
+        "plans": {"type": "array", "items": {"$ref": "#/$defs/TripPlan"}, "minItems": 1},
+        "config": {"$ref": "#/$defs/ExperimentConfig"}
+      },
+      "required": ["cartography", "plans", "config"],
+      "additionalProperties": false
+    },
+    "SimulationResult": {
+      "type": "object",
+      "properties": {
+        "mode": {"$ref": "#/$defs/Mode"},
+        "deliveries": {"$ref": "#/$defs/Telemetry"},
+        "ground_truth": {"type": "array", "items": {"$ref": "#/$defs/GroundTruth"}}
+      },
+      "required": ["mode", "deliveries", "ground_truth"],
+      "additionalProperties": false
+    },
+    "AnalysisInput": {
+      "type": "object",
+      "properties": {
+        "plan": {"$ref": "#/$defs/TripPlan"},
+        "observations": {"type": "array", "items": {"$ref": "#/$defs/Observation"}}
+      },
+      "required": ["plan", "observations"],
+      "additionalProperties": false
+    },
+    "AnalysisResult": {
+      "type": "object",
+      "properties": {
+        "mode": {"$ref": "#/$defs/Mode"},
+        "processed": {"type": "array", "items": {"$ref": "#/$defs/ProcessedObservation"}},
+        "events": {"type": "array", "items": {"$ref": "#/$defs/DetectedEvent"}},
+        "assessment": {"$ref": "#/$defs/TripAssessment"}
+      },
+      "required": ["mode", "processed", "events", "assessment"],
+      "additionalProperties": false
+    },
+    "ValidationInput": {
+      "type": "object",
+      "properties": {
+        "ground_truth": {"$ref": "#/$defs/GroundTruth"},
+        "analysis": {"$ref": "#/$defs/AnalysisResult"}
+      },
+      "required": ["ground_truth", "analysis"],
+      "additionalProperties": false
+    },
+    "DemoSnapshot": {
+      "type": "object",
+      "properties": {
+        "schema_version": {"const": 1},
+        "mode": {"const": "fixture"},
+        "cartography": {"$ref": "#/$defs/Cartography"},
+        "plan": {"$ref": "#/$defs/TripPlan"},
+        "experiment": {"$ref": "#/$defs/ExperimentState"},
+        "deliveries": {"$ref": "#/$defs/Telemetry"},
+        "analysis": {"$ref": "#/$defs/AnalysisResult"},
+        "validation": {"$ref": "#/$defs/ValidationResult"}
+      },
+      "required": ["schema_version", "mode", "cartography", "plan", "experiment", "deliveries", "analysis", "validation"],
+      "additionalProperties": false
+    }
+  }
+}
