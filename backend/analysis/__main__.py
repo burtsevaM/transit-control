@@ -11,8 +11,9 @@ def main():
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument("--prepare", type=Path, metavar="ANALYSIS_INPUT.json")
     modes.add_argument("--detect", type=Path, metavar="ANALYSIS_INPUT.json")
+    modes.add_argument("--analyze-path", type=Path, metavar="ANALYSIS_INPUT.json")
     args = parser.parse_args()
-    input_path = args.prepare or args.detect
+    input_path = args.prepare or args.detect or args.analyze_path
     if input_path is None:
         result = analyze(analysis_input(example("trip-plan"), example("telemetry")))
     else:
@@ -20,11 +21,16 @@ def main():
 
         from backend.analysis.deviations import detect_route_deviations
         from backend.analysis.gps_quality import prepare_observations
+        from backend.analysis.route_progress import analyze_route_progress
 
         try:
             request = json.loads(input_path.read_text(encoding="utf-8"))
-            run = detect_route_deviations if args.detect else prepare_observations
-            result = run(request)
+            if args.analyze_path:
+                result = analyze_route_progress(request)
+            elif args.detect:
+                result = detect_route_deviations(request)
+            else:
+                result = prepare_observations(request)
         except (OSError, ValueError, ValidationError) as error:
             parser.error(str(error))
     print(json.dumps(result, ensure_ascii=False, indent=2))
