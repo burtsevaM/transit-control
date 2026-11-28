@@ -1,0 +1,16 @@
+{
+  "trip_id": "SURGUT-TRIP-01",
+  "route_id": "SURGUT-DEMO-01",
+  "stops": [
+    {
+      "stop_id": "S-01",
+      "arrival_at": "2026-11-28T06:00:00Z",
+      "departure_at": "2026-11-28T06:00:15Z"
+    },
+    {
+      "stop_id": "S-02",
+      "arrival_at": "2026-11-28T06:02:00Z",
+      "departure_at": "2026-11-28T06:02:15Z"
+    }
+  ]
+}
