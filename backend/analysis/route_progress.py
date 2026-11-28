@@ -58,7 +58,8 @@ def analyze_route_progress(
     speed = result["settings"]["gps_settings"]["max_speed_kmh"] / 3.6
     gap_ends = {gap["end_at"] for gap in result["gaps"]}
     fixes = []
-    for observation, accuracy, _ in observed_fixes(result):
+    nominal = result["settings"].get("nominal_sim_accuracy", False)
+    for observation, accuracy, _ in observed_fixes(result, nominal_sim_accuracy=nominal):
         position = project(observation["position"])
         options = _projections(segments, position, match_radius_m + (accuracy or 0))
         fixes.append(_Fix(observation, accuracy, _instant(observation["model_at"]), position, options))
