@@ -2,7 +2,7 @@
 
 import argparse
 import json
-from collections import Counter
+from collections import Counter, defaultdict
 from datetime import UTC, datetime, timedelta
 from hashlib import sha256
 from itertools import chain
@@ -10,6 +10,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from jsonschema import ValidationError
+from shapely import LineString
 
 from backend.analysis.gps_quality import METHOD_REVISION, prepare_observations
 from backend.analysis.sim_corpus import DEFAULT_OUTPUT as CORPUS, ROOT
@@ -175,7 +176,7 @@ def build_labels(corpus_path: Path, split_path: Path, output: Path) -> JsonObjec
         "runs": [], "counts": totals,
     }
     trips = set()
-    geometries = {}
+    geometries = defaultdict(dict)
     output.parent.mkdir(parents=True, exist_ok=True)
     with TemporaryDirectory(dir=output.parent) as workspace:
         directory = Path(workspace) / "labels"
@@ -199,11 +200,12 @@ def build_labels(corpus_path: Path, split_path: Path, output: Path) -> JsonObjec
             alternatives = (road_path(roads, event["parameters"]["road_ids"]).points
                             for event in truth["executed_events"] if event["kind"] in ROUTE_KINDS)
             for coordinates in chain([plan["coordinates"]], alternatives):
-                line = tuple(map(tuple, coordinates))
-                geometry = min(line, line[::-1])
-                owner = geometries.setdefault(geometry, group)
-                if owner != group:
-                    raise ValueError(f"One road geometry appears in groups {owner} and {group}")
+                line = LineString(coordinates)
+                candidates = geometries[line.bounds]
+                for candidate, owner in candidates.items():
+                    if owner != group and line.equals(candidate):
+                        raise ValueError(f"One road geometry appears in groups {owner} and {group}")
+                candidates[line] = group
 
             step = timedelta(seconds=config["sample_interval_s"])
             if step <= timedelta(0):

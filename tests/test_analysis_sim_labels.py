@@ -152,6 +152,33 @@ class SimLabelCorpusTest(unittest.TestCase):
             build_labels(path, DEFAULT_SPLITS, output)
         self.assertFalse(output.exists())
 
+    def test_same_road_with_an_extra_vertex_cannot_cross_splits(self):
+        manifest = load(self.corpus / "manifest.json")
+        run = next(row for row in manifest["runs"]
+                   if row["scenario_group"] == "right-angle" and row["variant"] == "normal")
+        run["scenario_group"] = "hairpin"
+        entries = run["files"]
+        analysis = load(self.corpus / entries["analysis_input"]["path"])
+        simulation = load(self.corpus / entries["simulation_input"]["path"])
+        plan = analysis["plan"]
+        start, end = plan["coordinates"][:2]
+        middle = [(start[0] + end[0]) / 2, start[1]]
+        plan["coordinates"].insert(1, middle)
+        simulation["plans"] = [plan]
+        road = next(row for row in simulation["cartography"]["roads"] if row["road_id"] == plan["road_ids"][0])
+        road["coordinates"].insert(1, middle)
+        for key, data in (("analysis_input", analysis), ("simulation_input", simulation)):
+            raw = json.dumps(data).encode()
+            filename = f"resampled-{key}.json"
+            (self.corpus / filename).write_bytes(raw)
+            entries[key] = {"path": filename, "sha256": sha256(raw).hexdigest()}
+        path = self.corpus / "resampled-groups.json"
+        path.write_text(json.dumps(manifest), encoding="utf-8")
+        output = self.directory / "resampled-split"
+        with self.assertRaisesRegex(ValueError, "One road geometry appears in groups"):
+            build_labels(path, DEFAULT_SPLITS, output)
+        self.assertFalse(output.exists())
+
     def test_changed_input_hash_is_rejected_without_partial_output(self):
         manifest = load(self.corpus / "manifest.json")
         manifest["runs"][0]["files"]["qa_ground_truth"]["sha256"] = "0" * 64
