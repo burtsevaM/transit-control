@@ -9,6 +9,7 @@ from tempfile import TemporaryDirectory
 
 from backend.simulation import simulate
 from backend.simulation.engine import REVISION
+from backend.simulation.geometry import METERS_PER_DEGREE
 from contracts.fixtures import analysis_input, simulation_input
 from data.simulation.osm_roads import cartography
 from tests.test_foundation import ROOT, check_schema
@@ -122,6 +123,31 @@ class SimulationTest(unittest.TestCase):
         events = truth(self.calculate(available, *breakdowns))["executed_events"]
         realized = next(row for row in events if row["kind"] == "route_deviation")
         self.assertEqual(realized["start_at"], stamp(60))
+
+    def test_detour_interval_excludes_breakdown_on_the_plan_at_the_branch(self):
+        request = simulation_input()
+        config, plan = request["config"], request["plans"][0]
+        config["inputs"]["simulator"] = REVISION
+        a, b, c, d = [[meters / METERS_PER_DEGREE, 0] for meters in (0, 50, 200, 400)]
+        detour_point = [125 / METERS_PER_DEGREE, 100 / METERS_PER_DEGREE]
+        request["cartography"]["roads"] = [
+            {"road_id": road, "from_node": start, "to_node": end, "coordinates": points}
+            for road, start, end, points in [("ab", "A", "B", [a, b]), ("bc", "B", "C", [b, c]),
+                                             ("cd", "C", "D", [c, d]), ("alt", "B", "C", [b, detour_point, c])]
+        ]
+        plan.update(road_ids=["ab", "bc", "cd"], coordinates=[a, b, c, d])
+        plan["stops"][0]["position"] = a
+        plan["stops"][-1].update(position=d, arrival_at=stamp(20), departure_at=stamp(20))
+        config["scenario"] = [
+            event("route_deviation", 0, 1, trip_id=plan["trip_id"], leg_index=0, road_ids=["ab", "alt", "cd"]),
+            event("breakdown", 10, 30, trip_id=plan["trip_id"]),
+        ]
+        ground = truth(simulate(request), plan["trip_id"])
+        positions = {row["model_at"]: row["position"] for row in ground["positions"]}
+        self.assertEqual(positions[stamp(10)], positions[stamp(20)])
+        self.assertEqual(positions[stamp(20)], positions[stamp(30)])
+        self.assertEqual([(row["kind"], row["start_at"]) for row in ground["executed_events"]],
+                         [("breakdown", stamp(10)), ("route_deviation", stamp(30))])
 
     def test_two_detours_record_separate_intervals_and_resampling_is_not_a_detour(self):
         request = simulation_input()

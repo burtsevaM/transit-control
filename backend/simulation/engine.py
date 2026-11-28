@@ -93,9 +93,11 @@ def drive(start: float, motion: Motion, disturbances: list[Event], executed: Spa
     return phases
 
 
-def real_time(phases: list[Phase], elapsed: float) -> float:
-    for phase in phases:
-        if phase.factor and elapsed <= phase.elapsed + (phase.end - phase.start) * phase.factor + 1e-9:
+def real_time(phases: list[Phase], elapsed: float, *, departing: bool = False) -> float:
+    # A stop can span many real seconds at the same position on the route.
+    for phase in reversed(phases) if departing else phases:
+        limit = phase.elapsed + (phase.end - phase.start) * phase.factor
+        if phase.factor and phase.elapsed - 1e-9 <= elapsed <= limit + 1e-9:
             return min(phase.end, phase.start + max(0, elapsed - phase.elapsed) / phase.factor)
     return phases[-1].end
 
@@ -153,7 +155,7 @@ def run_trip(
         arrival = moving[-1].end
         vertices_at.update(real_time(moving, motion.reaches(distance)) for distance in actual.distances[1:-1])
         if divergent:
-            spans = [(real_time(moving, motion.reaches(start)), real_time(moving, motion.reaches(end)))
+            spans = [(real_time(moving, motion.reaches(start), departing=True), real_time(moving, motion.reaches(end)))
                      for start, end in divergent]
             executed[change.index] = spans
             vertices_at.update(time for span in spans for time in span)
