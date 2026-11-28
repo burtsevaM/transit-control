@@ -1,0 +1,33 @@
+{
+  "input": "backend/analysis/examples/verdict-detour.json",
+  "ground_truth": {
+    "trip_id": "detector-demo",
+    "executed_events": [
+      {
+        "kind": "route_deviation",
+        "start_at": "2026-11-28T08:00:10Z",
+        "end_at": "2026-11-28T08:00:30Z"
+      }
+    ]
+  },
+  "cases": [
+    {
+      "id": "visible-detour",
+      "omit_observations": [],
+      "expected": {
+        "mode": "computed", "confirmed_detours": 1, "physical_detours": 1,
+        "unobservable_detours": 0, "missed_detours": 0,
+        "stop_schedule_statuses": ["on_time", "on_time"], "verdict": "pass"
+      }
+    },
+    {
+      "id": "detour-inside-gps-gap",
+      "omit_observations": ["out-1", "out-2", "return-1"],
+      "expected": {
+        "mode": "computed", "confirmed_detours": 0, "physical_detours": 1,
+        "unobservable_detours": 1, "missed_detours": 0,
+        "stop_schedule_statuses": ["on_time", "on_time"], "verdict": "pass"
+      }
+    }
+  ]
+}
