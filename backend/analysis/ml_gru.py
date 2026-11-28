@@ -150,9 +150,7 @@ def train(features_path: Path, labels_path: Path, output: Path, *, seed: int = S
     return metadata
 
 
-def predict(
-    model_dir: Path, input_path: Path, *, nominal_sim_accuracy: bool = False, through: str | None = None,
-) -> JsonObject:
+def load_model(model_dir: Path):
     metadata = json.loads((model_dir / "metadata.json").read_bytes())
     if any(metadata.get(key) != value for key, value in _signature().items()):
         raise ValueError("Model metadata does not match the local GRU environment or method")
@@ -160,6 +158,26 @@ def predict(
     if sha256(weights).hexdigest() != metadata["model_sha256"]:
         raise ValueError("GRU weights checksum mismatch")
 
+    with torch.random.fork_rng(devices=[]):
+        model = _GRU()
+    model.load_state_dict(torch.load(BytesIO(weights), map_location="cpu", weights_only=True))
+    return model.eval(), metadata
+
+
+def predict_request(model, metadata, request, input_sha256, *, nominal_sim_accuracy=False, include_pending=False):
+    features = extract_features(request)
+    if any(features[key] != value for key, value in metadata["supervision"]["gps"].items()):
+        raise ValueError("GPS preparation does not match the training inputs")
+    return scored_result(
+        request, features, _probabilities(model, features), metadata, input_sha256,
+        nominal_sim_accuracy=nominal_sim_accuracy, include_pending=include_pending,
+    )
+
+
+def predict(
+    model_dir: Path, input_path: Path, *, nominal_sim_accuracy: bool = False, through: str | None = None,
+) -> JsonObject:
+    model, metadata = load_model(model_dir)
     data = input_path.read_bytes()
     request = json.loads(data)
     if through is not None:
@@ -171,15 +189,8 @@ def predict(
         request["observations"] = [
             point for point in request["observations"] if _instant(point["measured_at"]) <= cutoff
         ]
-    features = extract_features(request)
-    if any(features[key] != value for key, value in metadata["supervision"]["gps"].items()):
-        raise ValueError("GPS preparation does not match the training inputs")
-    with torch.random.fork_rng(devices=[]):
-        model = _GRU()
-    model.load_state_dict(torch.load(BytesIO(weights), map_location="cpu", weights_only=True))
-    result = scored_result(
-        request, features, _probabilities(model.eval(), features), metadata, sha256(data).hexdigest(),
-        nominal_sim_accuracy=nominal_sim_accuracy,
+    result = predict_request(
+        model, metadata, request, sha256(data).hexdigest(), nominal_sim_accuracy=nominal_sim_accuracy,
     )
     if through is not None:
         result["prefix_through"] = cutoff.isoformat()

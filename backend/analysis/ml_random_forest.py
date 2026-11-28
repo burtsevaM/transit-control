@@ -103,7 +103,7 @@ def train(features_path: Path, labels_path: Path, output: Path, *, seed: int = S
     return metadata
 
 
-def predict(model_dir: Path, input_path: Path, *, nominal_sim_accuracy: bool = False) -> JsonObject:
+def load_model(model_dir: Path):
     from joblib import load
 
     metadata = json.loads((model_dir / "metadata.json").read_bytes())
@@ -116,17 +116,26 @@ def predict(model_dir: Path, input_path: Path, *, nominal_sim_accuracy: bool = F
     if sha256(serialized_model).hexdigest() != metadata["model_sha256"]:
         raise ValueError("Random Forest model checksum mismatch")
 
-    data = input_path.read_bytes()
-    request = json.loads(data)
+    return load(BytesIO(serialized_model)), metadata
+
+
+def predict_request(model, metadata, request, input_sha256, *, nominal_sim_accuracy=False, include_pending=False):
     features = extract_features(request)
     if any(features[key] != value for key, value in metadata["supervision"]["gps"].items()):
         raise ValueError("GPS preparation does not match the training inputs")
     windows = window_features(features)
-    model = load(BytesIO(serialized_model))
     probabilities = model.predict_proba(windows)[:, 1] if len(windows) else []
     return scored_result(
-        request, features, probabilities, metadata, sha256(data).hexdigest(),
-        nominal_sim_accuracy=nominal_sim_accuracy,
+        request, features, probabilities, metadata, input_sha256,
+        nominal_sim_accuracy=nominal_sim_accuracy, include_pending=include_pending,
+    )
+
+
+def predict(model_dir: Path, input_path: Path, *, nominal_sim_accuracy: bool = False) -> JsonObject:
+    model, metadata = load_model(model_dir)
+    data = input_path.read_bytes()
+    return predict_request(
+        model, metadata, json.loads(data), sha256(data).hexdigest(), nominal_sim_accuracy=nominal_sim_accuracy,
     )
 
 

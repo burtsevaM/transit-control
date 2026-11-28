@@ -22,7 +22,7 @@ def _iou(left, right):
     return intersection / (max(end, other_end) - min(start, other_start)).total_seconds()
 
 
-def _matches(expected, predicted):
+def _matches(expected, predicted, *, overlap=_iou):
     """Find maximum-cardinality pairs; preserve observed matches ahead of partial ones."""
     pairs = {}
     for visibility in ("observed", "partial"):
@@ -30,7 +30,7 @@ def _matches(expected, predicted):
         for index, event in enumerate(expected):
             if event["visibility"] != visibility:
                 continue
-            candidates = [(_iou(event["support"], actual), actual["event_id"], pos)
+            candidates = [(overlap(event["support"], actual), actual["event_id"], pos)
                           for pos, actual in enumerate(predicted)]
             options[index] = [pos for iou, _, pos in sorted(candidates, key=lambda x: (-x[0], x[1]))
                               if iou >= MATCH_POLICY["minimum_time_iou"]]

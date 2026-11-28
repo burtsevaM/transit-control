@@ -66,6 +66,8 @@ def _controls(directory, root, runs):
             "model_start_at": config["model_start_at"], "model_end_at": truth["positions"][-1]["model_at"],
             "files": {
                 "analysis_input": _entry(directory, saved / "trip-01/analysis-input.json"),
+                "deliveries": _entry(directory, saved / "telemetry.ndjson"),
+                "plans": _entry(directory, saved / "plans.json"),
                 "qa_ground_truth": _entry(directory, saved / "trip-01/qa-ground-truth.json"),
                 "simulation_input": _entry(directory, saved / "simulation-input.json"),
             },
