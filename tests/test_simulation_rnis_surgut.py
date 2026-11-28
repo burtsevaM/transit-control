@@ -97,6 +97,21 @@ def _synthetic_routes_json() -> dict:
 
 
 class RnisAndSurgutTest(unittest.TestCase):
+    def test_return_starts_at_the_forward_terminal_and_visits_the_next_platform(self):
+        from math import hypot
+        from backend.simulation.geometry import vector
+
+        outbound = json.loads(SURGUT_DEMO.read_text())["plans"][0]
+        template = json.loads((SURGUT_DEMO.parent / "surgut-return-template.json").read_text())
+        inbound = template["plan"]
+        self.assertEqual(outbound["stops"][-1]["stop_id"], inbound["stops"][0]["stop_id"])
+        self.assertLess(hypot(*vector(inbound["stops"][0]["position"], inbound["coordinates"][0])), 15)
+        self.assertEqual(inbound["stops"][1]["name"], "проспект Ленина")
+        self.assertGreater(inbound["stops"][1]["arrival_at"], inbound["stops"][0]["departure_at"])
+        for placement in template["placements"]:
+            position = inbound["stops"][placement["stop_index"]]["position"]
+            self.assertAlmostEqual(placement["offset_m"], hypot(*vector(placement["road_position"], position)), delta=0.02)
+
     def test_import_reports_two_plausible_passages_of_the_same_stop(self):
         from backend.simulation.geometry import Path as RoutePath
         from backend.simulation.rnis import _project_stops_monotonic

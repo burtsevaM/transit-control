@@ -4,6 +4,7 @@ import argparse
 import json
 from collections import defaultdict, deque
 from datetime import datetime, timedelta, timezone
+from math import hypot
 from pathlib import Path
 
 from backend.simulation.engine import ENGINE_V2
@@ -222,15 +223,15 @@ def _split_edge_at_node(edge: tuple[int, int, int], split_node: int, ways) -> li
 
 
 def _schedule_stops(path: SimPath, stops: list[dict], start_dt: datetime, speed_m_s: float = 9.0, dwell_s: int = 10):
-    # Project stops monotonically onto path (using generous 30 m only during preparation to locate sidewalk platforms).
+    # Allow up to 35 m for an intermediate sidewalk platform when preparing this demo.
     candidates = []
     for idx, stop in enumerate(stops):
         pos = stop["position"]
         if idx == 0:
-            candidates.append([(0.0, 0.0)])
+            candidates.append([(hypot(*vector(path.points[0], pos)), 0.0)])
             continue
         if idx == len(stops) - 1:
-            candidates.append([(0.0, path.length)])
+            candidates.append([(hypot(*vector(path.points[-1], pos)), path.length)])
             continue
         matches = []
         for si, (a, b) in enumerate(zip(path.points, path.points[1:])):
@@ -267,7 +268,7 @@ def _schedule_stops(path: SimPath, stops: list[dict], start_dt: datetime, speed_
             "arrival_at": arr.isoformat(),
             "departure_at": dep.isoformat(),
         })
-        if err > STOP_SNAP_M or idx in (0, len(stops) - 1) and ((sum(c * c for c in vector(path.points[0 if idx == 0 else -1], stop["position"]))) ** 0.5 > STOP_SNAP_M):
+        if err > STOP_SNAP_M:
             snapped, _ = path.at(dist)
             road_id = next(rid for rid, s, e in path.road_spans if s - 1e-3 <= dist <= e + 1e-3)
             placements.append({
@@ -499,14 +500,15 @@ def build_surgut_demo(pbf_path: Path) -> tuple[dict, dict]:
 
 def build_surgut_return_template(pbf_path: Path) -> dict:
     """Build Route 10 return template (Университет -> п. Финский) for multi-turn fleet dispatch."""
-    from math import hypot
     nodes, ways, rel10_members, restrictions = _load_osm(pbf_path)
     rules = _turn_rules(restrictions)
     adj = _build_split_graph(ways)
-    plats = [ref for t, ref, role in rel10_members if t == "n" and role.startswith(("platform", "stop"))][14:]
+    # The terminal at index 13 belongs to both legs. The following platform
+    # (проспект Ленина) is already half a kilometre into the return journey.
+    plats = [ref for t, ref, role in rel10_members if t == "n" and role.startswith(("platform", "stop"))][13:]
     adj_nodes = list(adj.keys())
     waypoints = [3818367098]
-    for nid in plats[:-1]:
+    for nid in plats[1:-1]:
         pos = nodes[nid][0]
         best = min(adj_nodes, key=lambda u: hypot(*vector(nodes[u][0], pos)))
         if best != waypoints[-1]:
