@@ -57,6 +57,7 @@ canvas { display: block; width: 100%; height: auto; background: #edf3ef; border-
 #map-caption { font-size: 0.875rem; }
 
 .verdict { color: var(--event); font-size: 1.45rem; font-weight: 750; }
+.verdict[data-verdict="pass"] { color: var(--gps); }
 .results ul { margin: 0; padding-left: 1.1rem; line-height: 1.5; }
 .payload { margin-top: 1rem; }
 summary { cursor: pointer; font-weight: 650; }
@@ -64,4 +65,36 @@ pre { max-height: 26rem; overflow: auto; margin: 0.9rem 0 0; font-size: 0.875rem
 
 @media (max-width: 48rem) {
   .layout { grid-template-columns: 1fr; }
+}
+
+.report-nav, #trip-picker {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.6rem;
+}
+.report-nav { justify-content: space-between; margin-bottom: 1.2rem; }
+.report-nav a { color: var(--plan); }
+button, select {
+  max-width: 100%;
+  padding: 0.4rem 0.55rem;
+  font: inherit;
+  color: inherit;
+  background: white;
+  border: 1px solid #879ab1;
+  border-radius: 0.35rem;
+}
+button { cursor: pointer; }
+button[aria-pressed="true"] { color: white; background: var(--event); border-color: var(--event); }
+.report-metadata { margin: 0.7rem 0; }
+.symbol.estimated { border-top: 2px dashed #6b5189; }
+#events details { margin: 0.3rem 0 0.7rem; overflow-wrap: anywhere; }
+.stops { margin-top: 1rem; overflow-x: auto; }
+.stops table { width: 100%; border-collapse: collapse; }
+.stops th, .stops td { text-align: left; padding: 0.55rem; border-bottom: 1px solid var(--border); }
+.stops time { white-space: nowrap; }
+
+@media (max-width: 32rem) {
+  .stops table { font-size: 0.8rem; }
+  .stops th, .stops td { padding: 0.45rem 0.2rem; overflow-wrap: anywhere; }
 }

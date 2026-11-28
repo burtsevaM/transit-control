@@ -47,6 +47,7 @@ def detect_route_deviations(
     min_outside_points: int = 2,
     min_return_points: int = 2,
     gps_settings: JsonObject | None = None,
+    nominal_sim_accuracy: bool = False,
 ) -> JsonObject:
     """Return completed DetectedEvents and diagnostics, without assessing stops."""
     if return_distance_m is None:
@@ -70,7 +71,7 @@ def detect_route_deviations(
     candidate = None
     inside_seen = False
 
-    for point, accuracy, fix_ids in observed_fixes(prepared):
+    for point, accuracy, fix_ids in observed_fixes(prepared, nominal_sim_accuracy=nominal_sim_accuracy):
         instant = point["model_at"]
         state = _corridor_state(
             point["distance_to_route_m"], accuracy,
@@ -140,21 +141,24 @@ def detect_route_deviations(
             "min_outside_points": min_outside_points,
             "min_return_points": min_return_points,
             "gps_settings": prepared["settings"],
-        },
+        } | ({"nominal_sim_accuracy": True} if nominal_sim_accuracy else {}),
         "gps_method_revision": prepared["method_revision"],
         "events": events,
         "diagnostics": {"candidates": candidates, "uncertain_points": uncertain_points},
     }
 
 
-def observed_fixes(prepared):
+def observed_fixes(prepared, *, nominal_sim_accuracy=False):
     """Yield one usable observed position per instant, with its widest reported bound."""
     accuracy = {point["observation_id"]: point["accuracy_m"] for point in prepared["usable"]}
     observed = (point for point in prepared["processed"] if point["quality"] == "observed")
     for _, measurements in groupby(observed, key=itemgetter("model_at")):
         fixes = list(measurements)
         point = max(fixes, key=lambda fix: _reported_accuracy(fix, accuracy))
-        yield point, accuracy[point["observation_id"]], [fix["observation_id"] for fix in fixes]
+        bound = accuracy[point["observation_id"]]
+        if bound is None and nominal_sim_accuracy:
+            bound = 0
+        yield point, bound, [fix["observation_id"] for fix in fixes]
 
 
 def _reported_accuracy(point, accuracy):

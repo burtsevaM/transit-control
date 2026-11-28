@@ -8,6 +8,7 @@ from pathlib import Path
 
 from jsonschema import ValidationError
 
+from backend.analysis import analyze
 from backend.analysis.profiles import evaluate_profiles
 from backend.analysis.schedule import assess_schedule
 from backend.analysis.verdict import analyze_trip, assess_trip
@@ -313,3 +314,34 @@ class VerdictTest(unittest.TestCase):
         self.assertEqual(run["schedule"]["plan_revision"], read_json(path)["plan"]["revision"])
         self.assertEqual(run["route"]["method_revision"], "route-progress-1")
         self.assertEqual(run["route"]["settings"]["deviation_settings"]["exit_distance_m"], 150)
+
+    def test_public_port_and_cli_apply_corridor_settings_to_trip_report(self):
+        path = EXAMPLES / "verdict-detour.json"
+        request = read_json(path)
+        expected = read_json(QA / "observed-detour.json")
+        computed = analyze(request)
+        self.assertEqual(computed["mode"], "computed")
+        self.assertEqual(len(computed["events"]), expected["event_count"])
+        self.assertEqual(computed["events"][0]["evidence_ids"], expected["event"]["evidence_ids"])
+
+        settings = {"exit_distance_m": 250, "return_distance_m": 140}
+        details = json.loads(subprocess.check_output([
+            sys.executable, "-m", "backend.analysis", "--analyze-trip", str(path),
+            "--exit-distance-m", "250", "--return-distance-m", "140", "--verdict-details",
+        ], cwd=ROOT))
+        report = analyze(request, deviation_settings=settings)
+        self.assertEqual(details["analysis"], report)
+        self.assertEqual(report["events"], [])
+        self.assertEqual(report["assessment"]["event_ids"], [])
+        self.assertEqual(report["assessment"]["verdict"], "pass")
+        recorded = details["route"]["settings"]["deviation_settings"]
+        self.assertEqual({name: recorded[name] for name in settings}, settings)
+
+    def test_corridor_settings_require_a_detection_mode(self):
+        command = [sys.executable, "-m", "backend.analysis"]
+        result = subprocess.run(
+            command + ["--exit-distance-m", "250"], cwd=ROOT, capture_output=True, text=True,
+        )
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("Route deviation settings require", result.stderr)
+        self.assertEqual(json.loads(subprocess.check_output(command, cwd=ROOT))["mode"], "fixture")
