@@ -21,6 +21,11 @@ def assemble_scored_events(
     request: JsonObject, scores: dict[str, float], threshold: float, *, nominal_sim_accuracy: bool = False,
 ) -> list[JsonObject]:
     """Use the same evidence requirements for RF or GRU scores keyed by observation_id."""
+    events, _ = _scan_scored_events(request, scores, threshold, nominal_sim_accuracy=nominal_sim_accuracy)
+    return events
+
+
+def _scan_scored_events(request, scores, threshold, *, nominal_sim_accuracy):
     if not isfinite(threshold) or not 0 <= threshold <= 1:
         raise ValueError("Expected a score threshold in [0, 1]")
     if any(not isfinite(score) or not 0 <= score <= 1 for score in scores.values()):
@@ -48,8 +53,7 @@ def assemble_scored_events(
             inside_seen = True
             if not supported:
                 continue
-            span = (_instant(supported[-1]["model_at"]) - _instant(supported[0]["model_at"])).total_seconds()
-            if len(supported) < EVENT_SETTINGS["min_outside_points"] or span < EVENT_SETTINGS["min_outside_s"]:
+            if not _enough_outside(supported):
                 outside, supported, returning = [], [], []
                 continue
             returning.append(fix)
@@ -68,17 +72,28 @@ def assemble_scored_events(
         )
         _EVENT.validate(event)
         events.append(event)
-    return events
+    pending = [{
+        "start_at": outside[0]["model_at"], "last_outside_at": outside[-1]["model_at"],
+        "reason": "return_unobserved", "evidence_ids": [
+            fix["observation_id"] for fix in outside + returning
+        ],
+    }] if _enough_outside(supported) else []
+    return events, pending
 
+
+def _enough_outside(supported):
+    return (len(supported) >= EVENT_SETTINGS["min_outside_points"]
+            and (_instant(supported[-1]["model_at"]) - _instant(supported[0]["model_at"])).total_seconds()
+            >= EVENT_SETTINGS["min_outside_s"])
 
 
 def scored_result(
     request: JsonObject, features: JsonObject, probabilities, metadata: JsonObject, input_sha256: str,
-    *, nominal_sim_accuracy: bool,
+    *, nominal_sim_accuracy: bool, include_pending: bool = False,
 ) -> JsonObject:
     """Keep the saved-input prediction format identical for both offline models."""
     scores = [key | {"score": float(score)} for key, score in zip(features["row_keys"], probabilities, strict=True)]
-    events = assemble_scored_events(
+    events, pending = _scan_scored_events(
         request, {row["observation_id"]: row["score"] for row in scores}, metadata["threshold"],
         nominal_sim_accuracy=nominal_sim_accuracy,
     )
@@ -86,4 +101,4 @@ def scored_result(
         "mode": "computed", "method_revision": metadata["method_revision"], "model_sha256": metadata["model_sha256"],
         "input_sha256": input_sha256, "threshold": metadata["threshold"],
         "nominal_sim_accuracy": nominal_sim_accuracy, "scores": scores, "events": events, "gaps": features["gaps"],
-    }
+    } | ({"pending": pending} if include_pending else {})
