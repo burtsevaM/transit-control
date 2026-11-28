@@ -18,9 +18,6 @@ def export(output: Path, request: JsonObject, result: JsonObject) -> None:
     truths = {row["trip_id"]: row for row in result["ground_truth"]}
     deliveries = result["deliveries"]
     observations_by_trip: dict[str, list[JsonObject]] = {}
-    for delivery in deliveries:
-        obs = delivery["observation"]
-        observations_by_trip.setdefault(obs["trip_id"], []).append(obs)
     with TemporaryDirectory(dir=output.parent) as workspace:
         directory = Path(workspace) / "run"
         directory.mkdir()
@@ -28,6 +25,8 @@ def export(output: Path, request: JsonObject, result: JsonObject) -> None:
         write_json(directory / "plans.json", request["plans"])
         with (directory / "telemetry.ndjson").open("w", encoding="utf-8") as stream:
             for delivery in deliveries:
+                obs = delivery["observation"]
+                observations_by_trip.setdefault(obs["trip_id"], []).append(obs)
                 stream.write(json.dumps(delivery, ensure_ascii=False, allow_nan=False) + "\n")
         for index, plan in enumerate(request["plans"], 1):
             trip = directory / f"trip-{index:02d}"

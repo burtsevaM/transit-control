@@ -2,11 +2,12 @@
 
 import argparse
 import copy
+import filecmp
+from collections import Counter, defaultdict
 import hashlib
 import json
 import os
 import platform
-import resource
 import statistics
 import subprocess
 import sys
@@ -19,10 +20,7 @@ from backend.analysis.deviations import detect_route_deviations
 from backend.analysis.verdict import analyze_trip
 from backend.simulation import simulate
 from backend.simulation.engine import run as engine_run
-from backend.simulation.fleet import generate_rnis_fleet, generate_surgut_fleet, generate_surgut_showcase
 from backend.simulation.geometry import Path as SimPath, road_index, road_path
-from backend.simulation.rnis import build_rnis_input, load_rnis_routes
-from contracts.fixtures import analysis_input
 
 
 def _make_legacy_scaled_input(vehicles: int, trips: int, step_s: float) -> dict:
@@ -48,22 +46,21 @@ def _make_legacy_scaled_input(vehicles: int, trips: int, step_s: float) -> dict:
 
 
 def _bench_cli_file(input_path: Path, out_dir: Path) -> tuple[float, int]:
-    code = f"""
-import resource, sys, time
-from backend.simulation import __main__ as cli
-t0 = time.perf_counter()
-sys.argv = ["backend.simulation", "--input", {str(input_path)!r}, "--output-dir", {str(out_dir)!r}]
-cli.main()
-dt = time.perf_counter() - t0
-rss = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
-print(f"BENCH {{dt:.6f}} {{rss}}")
+    code = """
+import resource, runpy
+runpy.run_module("backend.simulation", run_name="__main__", alter_sys=True)
+print("PEAK_RSS", resource.getrusage(resource.RUSAGE_SELF).ru_maxrss)
 """
-    proc = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True)
-    for line in proc.stdout.splitlines():
-        if line.startswith("BENCH "):
-            _, dt_s, rss_s = line.split()
-            return float(dt_s), int(rss_s)
-    raise RuntimeError(f"Missing BENCH line in output: {proc.stdout}")
+    started = time.perf_counter()
+    result = subprocess.run([sys.executable, "-c", code, "--input", str(input_path), "--output-dir", str(out_dir)],
+                            capture_output=True, text=True)
+    elapsed = time.perf_counter() - started
+    if result.returncode:
+        raise RuntimeError(f"SIM CLI failed for {input_path.name}: {result.stderr}")
+    marker, peak = result.stdout.splitlines()[-1].split()
+    if marker != "PEAK_RSS":
+        raise ValueError("Missing child process memory measurement")
+    return elapsed, int(peak)
 
 
 def _rss_mb(raw_rss: int) -> float:
@@ -72,7 +69,7 @@ def _rss_mb(raw_rss: int) -> float:
 
 
 def run_benchmark(work_dir: Path, baseline_path: Path | None = None) -> dict:
-    work_dir.mkdir(parents=True, exist_ok=True)
+    work_dir.mkdir(parents=True, exist_ok=False)
     baseline = json.loads(baseline_path.read_text(encoding="utf-8")) if baseline_path and baseline_path.exists() else {}
     base_by_key = {(c["vehicles"], c["trips"], c["sample_interval_s"]): c for c in baseline.get("cases", [])}
 
@@ -88,10 +85,15 @@ def run_benchmark(work_dir: Path, baseline_path: Path | None = None) -> dict:
             res = engine_run(req)
             eng_times.append(time.perf_counter() - t0)
 
-        tracemalloc.start()
+        # Time the first validation with a cold schema cache for each input size.
+        from backend import simulation
+        if hasattr(simulation, "_input_validator"):
+            simulation._input_validator.cache_clear()
         t0 = time.perf_counter()
         simulate(req)
         sim_first = time.perf_counter() - t0
+        tracemalloc.start()
+        simulate(req)
         _, peak_tm = tracemalloc.get_traced_memory()
         tracemalloc.stop()
 
@@ -107,9 +109,6 @@ def run_benchmark(work_dir: Path, baseline_path: Path | None = None) -> dict:
         out_bytes, out_files = 0, 0
         for rep in range(3):
             out = work_dir / f"run-{idx}-{rep}"
-            if out.exists():
-                import shutil
-                shutil.rmtree(out)
             dt, rss = _bench_cli_file(inp, out)
             cli_times.append(dt)
             cli_rss.append(rss)
@@ -135,6 +134,8 @@ def run_benchmark(work_dir: Path, baseline_path: Path | None = None) -> dict:
             "output_bytes": out_bytes,
         }
         prev = base_by_key.get((vehicles, trips, step_s))
+        if prev and prev["input_sha256"] != input_sha:
+            raise ValueError("Baseline inputs differ for this benchmark case")
         if prev:
             row["baseline_cli_median_s"] = prev["cli_median_s"]
             row["cli_speedup_x"] = round(prev["cli_median_s"] / row["cli_median_s"], 2)
@@ -162,25 +163,55 @@ def _verify_cli_export(label: str, req: dict, work_dir: Path) -> dict:
     dt2, _ = _bench_cli_file(inp, out2)
 
     plans = json.loads((out1 / "plans.json").read_text(encoding="utf-8"))
+    if plans != req["plans"] or len({p["trip_id"] for p in plans}) != len(plans):
+        raise ValueError(f"{label}: the export changed the supplied plans")
     plan_trips = {p["trip_id"] for p in plans}
     routes = sorted({p["route_id"] for p in plans})
     obs_vehicles, obs_trips = set(), set()
     rows = 0
+    per_trip = defaultdict(hashlib.sha256)
+    first_at = last_at = previous_delivery = None
+    originals = {}
     sha1 = hashlib.sha256()
     with (out1 / "telemetry.ndjson").open("rb") as f:
         for line in f:
             sha1.update(line)
-            rec = json.loads(line)["observation"]
+            packet = json.loads(line)
+            rec = packet["observation"]
+            observed = datetime.fromisoformat(rec["measured_at"])
+            received = datetime.fromisoformat(packet["received_at"])
+            if received < observed or (previous_delivery is not None and received < previous_delivery):
+                raise ValueError(f"{label}: invalid delivery order")
+            previous_delivery = received
+            encoded = json.dumps(rec, sort_keys=True).encode()
+            identity = hashlib.sha256(encoded).digest()
+            if originals.setdefault(rec["observation_id"], identity) != identity or set(packet) != {"received_at", "observation"}:
+                raise ValueError(f"{label}: conflicting observation ID or unexpected envelope")
+
+            first_at = min(first_at, observed) if first_at else observed
+            last_at = max(last_at, observed) if last_at else observed
+            per_trip[rec["trip_id"]].update(encoded)
             obs_vehicles.add(rec["vehicle_id"])
             obs_trips.add(rec["trip_id"])
             rows += 1
-    sha2 = hashlib.sha256((out2 / "telemetry.ndjson").read_bytes()).hexdigest()
-    truth_trips = {json.loads(p.read_text(encoding="utf-8"))["trip_id"] for p in out1.glob("trip-*/qa-ground-truth.json")}
-
-    assert sha1.hexdigest() == sha2, f"{label}: non-deterministic CLI output!"
-    assert plan_trips == obs_trips == truth_trips, f"{label}: trip mismatch!"
-    assert len(obs_vehicles) == req["config"]["vehicle_count"], f"{label}: vehicle count mismatch!"
     files = [p for p in out1.rglob("*") if p.is_file()]
+    expected_files = {p.relative_to(out1) for p in files}
+    if expected_files != {p.relative_to(out2) for p in out2.rglob("*") if p.is_file()} or any(
+        not filecmp.cmp(out1 / name, out2 / name, shallow=False) for name in expected_files
+    ):
+        raise ValueError(f"{label}: repeated exports differ")
+    if plan_trips != obs_trips or len(obs_vehicles) != req["config"]["vehicle_count"]:
+        raise ValueError(f"{label}: unexpected vehicles or trips in the telemetry")
+    for index, plan in enumerate(plans, 1):
+        trip = out1 / f"trip-{index:02d}"
+        truth = json.loads((trip / "qa-ground-truth.json").read_text())
+        analysis = json.loads((trip / "analysis-input.json").read_text())
+        digest = hashlib.sha256()
+        for obs in analysis["observations"]:
+            digest.update(json.dumps(obs, sort_keys=True).encode())
+        if (truth["trip_id"] != plan["trip_id"] or set(analysis) != {"observations", "plan"}
+                or analysis["plan"] != plan or digest.digest() != per_trip[plan["trip_id"]].digest()):
+            raise ValueError(f"{label}: bad export for {plan['trip_id']}")
     return {
         "label": label,
         "city_id": req["cartography"]["city_id"],
@@ -189,6 +220,9 @@ def _verify_cli_export(label: str, req: dict, work_dir: Path) -> dict:
         "vehicles": len(obs_vehicles),
         "trips": len(plan_trips),
         "routes": routes,
+        "trips_by_route": dict(Counter(p["route_id"] for p in plans)),
+        "model_span_s": (last_at - first_at).total_seconds() if first_at is not None else 0,
+        "input_sha256": hashlib.sha256(inp.read_bytes()).hexdigest(),
         "deliveries": rows,
         "cli_wall_s": round(dt1, 3),
         "cli_repeat_wall_s": round(dt2, 3),
@@ -201,10 +235,10 @@ def _verify_cli_export(label: str, req: dict, work_dir: Path) -> dict:
 
 
 def run_acceptance(case_zip: Path, out_dir: Path) -> dict:
-    import shutil
-    if out_dir.exists():
-        shutil.rmtree(out_dir)
-    out_dir.mkdir(parents=True)
+    from backend.simulation.fleet import generate_rnis_fleet, generate_surgut_fleet, generate_surgut_showcase
+    from backend.simulation.rnis import build_rnis_input, load_rnis_routes
+
+    out_dir.mkdir(parents=True, exist_ok=False)
 
     # 1. Surgut showcase + MATH verification
     showcase_req = generate_surgut_showcase()
@@ -213,6 +247,9 @@ def run_acceptance(case_zip: Path, out_dir: Path) -> dict:
     math_detour = detect_route_deviations(json.loads((run_dir / "trip-03/analysis-input.json").read_text()))
     math_ctrl = detect_route_deviations(json.loads((run_dir / "trip-04/analysis-input.json").read_text()))
     verdict_detour = analyze_trip(json.loads((run_dir / "trip-03/analysis-input.json").read_text()))["analysis"]["assessment"]
+
+    if len(math_detour["events"]) != 1 or math_ctrl["events"]:
+        raise ValueError("Surgut showcase: expected one detour and a clean control")
 
     # 2. Surgut scaling: 10/100, 10/120, 100/120, 120/240
     scale_reports = []
@@ -224,6 +261,12 @@ def run_acceptance(case_zip: Path, out_dir: Path) -> dict:
     for city in ("priobie", "megion"):
         req = generate_rnis_fleet(case_zip, city=city, vehicles=120, trips=240)
         scale_reports.append(_verify_cli_export(f"{city}-120-240", req, out_dir))
+
+    for row in scale_reports:
+        city = row["city_id"]
+        expected_routes = {"surgut": 3, "priobie": 2, "megion": 3}[city]
+        if len(row["trips_by_route"]) != expected_routes:
+            raise ValueError(f"{row['label']}: missing route variants")
 
     # 4. All 5 RNIS variants individually through public CLI
     rnis_variants = []

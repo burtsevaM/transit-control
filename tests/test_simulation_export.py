@@ -33,9 +33,17 @@ class SimulationExportTest(unittest.TestCase):
     def test_export_byte_identical_to_saved_example_and_single_pass_grouping(self):
         req = json.loads(SURGUT_V1.read_text(encoding="utf-8"))
         res = simulate(req)
+
+        class Once(list):
+            def __iter__(self):
+                if getattr(self, "consumed", False):
+                    raise AssertionError("Export scanned the deliveries twice")
+                self.consumed = True
+                return super().__iter__()
+
         with TemporaryDirectory() as tmp:
             out = Path(tmp) / "run"
-            export(out, req, res)
+            export(out, req, res | {"deliveries": Once(res["deliveries"])})
             for name in ("analysis-input.json", "qa-ground-truth.json"):
                 self.assertEqual(
                     json.loads((out / "trip-01" / name).read_text(encoding="utf-8")),
@@ -50,6 +58,18 @@ class SimulationExportTest(unittest.TestCase):
             # Refusal to overwrite existing output directory.
             with self.assertRaises(FileExistsError):
                 export(out, req, res)
+
+    def test_benchmarks_preserve_existing_work_directory(self):
+        from data.simulation.benchmark import run_acceptance, run_benchmark
+
+        with TemporaryDirectory() as folder:
+            root = Path(folder)
+            existing = root / "keep.txt"
+            existing.write_text("original")
+            for function, args in ((run_benchmark, (root,)), (run_acceptance, (root / "case.zip", root))):
+                with self.assertRaises(FileExistsError):
+                    function(*args)
+                self.assertEqual(existing.read_text(), "original")
 
     def test_single_bus_empty_telemetry_fixture_cli_and_no_partial_write_on_error(self):
         req = json.loads(SURGUT_V1.read_text(encoding="utf-8"))
