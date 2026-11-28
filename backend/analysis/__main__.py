@@ -15,7 +15,10 @@ def main():
     modes.add_argument("--analyze-stops", type=Path, metavar="ANALYSIS_INPUT.json")
     modes.add_argument("--analyze-schedule", type=Path, metavar="ANALYSIS_INPUT.json")
     modes.add_argument("--schedule-facts", type=Path, nargs=2, metavar=("TRIP_PLAN.json", "STOP_VISITS.json"))
+    parser.add_argument("--stop-radius-m", type=float, help="Shared radius for stop and schedule analysis")
     args = parser.parse_args()
+    if args.stop_radius_m is not None and not (args.analyze_stops or args.analyze_schedule):
+        parser.error("--stop-radius-m requires --analyze-stops or --analyze-schedule")
     input_path = args.prepare or args.detect or args.analyze_path or args.analyze_stops or args.analyze_schedule
     if args.schedule_facts:
         input_path, visits_path = args.schedule_facts
@@ -28,18 +31,17 @@ def main():
         from backend.analysis.gps_quality import prepare_observations
         from backend.analysis.route_progress import analyze_route_progress
         from backend.analysis.schedule import assess_schedule
-        from backend.analysis.stop_visits import analyze_stop_visits
+        from backend.analysis.stop_visits import DEFAULT_STOP_RADIUS_M, analyze_stop_visits
 
         try:
             request = json.loads(input_path.read_text(encoding="utf-8"))
             if args.schedule_facts:
                 visits = json.loads(visits_path.read_text(encoding="utf-8"))
                 result = assess_schedule(request, visits)
-            elif args.analyze_schedule:
-                visits = analyze_stop_visits(request)
-                result = assess_schedule(request["plan"], visits)
-            elif args.analyze_stops:
-                result = analyze_stop_visits(request)
+            elif args.analyze_schedule or args.analyze_stops:
+                radius = DEFAULT_STOP_RADIUS_M if args.stop_radius_m is None else args.stop_radius_m
+                visits = analyze_stop_visits(request, stop_radius_m=radius)
+                result = assess_schedule(request["plan"], visits) if args.analyze_schedule else visits
             elif args.analyze_path:
                 result = analyze_route_progress(request)
             elif args.detect:

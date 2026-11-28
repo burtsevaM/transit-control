@@ -3,7 +3,7 @@
     "trip_id": "stops-bypass",
     "route_id": "synthetic-line-bypass",
     "city_id": "synthetic",
-    "revision": "stops-1",
+    "revision": "stops-2",
     "road_ids": [
       "main"
     ],
@@ -13,7 +13,7 @@
         0.0
       ],
       [
-        0.0008983152841195215,
+        0.003593261136478086,
         0.0
       ]
     ],
@@ -32,31 +32,31 @@
         "stop_id": "center",
         "name": "Средняя",
         "position": [
-          0.00044915764205976077,
+          0.001796630568239043,
           0.0
         ],
-        "arrival_at": "2026-11-28T08:00:05+00:00",
-        "departure_at": "2026-11-28T08:00:05+00:00"
+        "arrival_at": "2026-11-28T08:00:20+00:00",
+        "departure_at": "2026-11-28T08:00:20+00:00"
       },
       {
         "stop_id": "end",
         "name": "Конечная",
         "position": [
-          0.0008983152841195215,
+          0.003593261136478086,
           0.0
         ],
-        "arrival_at": "2026-11-28T08:00:10+00:00",
-        "departure_at": "2026-11-28T08:00:10+00:00"
+        "arrival_at": "2026-11-28T08:00:40+00:00",
+        "departure_at": "2026-11-28T08:00:40+00:00"
       }
     ]
   },
   "observations": [
     {"observation_id": "gps-0", "trip_id": "stops-bypass", "vehicle_id": "bus-01", "measured_at": "2026-11-28T08:00:00+00:00", "position": [0.0, 0.0], "accuracy_m": 1, "speed_kmh": 36, "heading_deg": null},
-    {"observation_id": "gps-1", "trip_id": "stops-bypass", "vehicle_id": "bus-01", "measured_at": "2026-11-28T08:00:02+00:00", "position": [8.983152841195215e-05, 0.0], "accuracy_m": 1, "speed_kmh": 36, "heading_deg": null},
-    {"observation_id": "gps-2", "trip_id": "stops-bypass", "vehicle_id": "bus-01", "measured_at": "2026-11-28T08:00:03.250000+00:00", "position": [0.00021559566818868517, 0.00022609236926259552], "accuracy_m": 1, "speed_kmh": 36, "heading_deg": null},
-    {"observation_id": "gps-3", "trip_id": "stops-bypass", "vehicle_id": "bus-01", "measured_at": "2026-11-28T08:00:04.500000+00:00", "position": [0.00044915764205976077, 0.00036174779082015284], "accuracy_m": 1, "speed_kmh": 36, "heading_deg": null},
-    {"observation_id": "gps-4", "trip_id": "stops-bypass", "vehicle_id": "bus-01", "measured_at": "2026-11-28T08:00:05.750000+00:00", "position": [0.0006827196159308363, 0.00022609236926259552], "accuracy_m": 1, "speed_kmh": 36, "heading_deg": null},
-    {"observation_id": "gps-5", "trip_id": "stops-bypass", "vehicle_id": "bus-01", "measured_at": "2026-11-28T08:00:07+00:00", "position": [0.0008084837557075694, 0.0], "accuracy_m": 1, "speed_kmh": 36, "heading_deg": null},
-    {"observation_id": "gps-6", "trip_id": "stops-bypass", "vehicle_id": "bus-01", "measured_at": "2026-11-28T08:00:08.250000+00:00", "position": [0.0008983152841195215, 0.0], "accuracy_m": 1, "speed_kmh": 36, "heading_deg": null}
+    {"observation_id": "gps-1", "trip_id": "stops-bypass", "vehicle_id": "bus-01", "measured_at": "2026-11-28T08:00:08+00:00", "position": [0.0003593261136478086, 0.0], "accuracy_m": 1, "speed_kmh": 36, "heading_deg": null},
+    {"observation_id": "gps-2", "trip_id": "stops-bypass", "vehicle_id": "bus-01", "measured_at": "2026-11-28T08:00:13+00:00", "position": [0.0008623826727547407, 0.0009043694770503821], "accuracy_m": 1, "speed_kmh": 36, "heading_deg": null},
+    {"observation_id": "gps-3", "trip_id": "stops-bypass", "vehicle_id": "bus-01", "measured_at": "2026-11-28T08:00:18+00:00", "position": [0.001796630568239043, 0.0014469911632806114], "accuracy_m": 1, "speed_kmh": 36, "heading_deg": null},
+    {"observation_id": "gps-4", "trip_id": "stops-bypass", "vehicle_id": "bus-01", "measured_at": "2026-11-28T08:00:23+00:00", "position": [0.0027308784637233453, 0.0009043694770503821], "accuracy_m": 1, "speed_kmh": 36, "heading_deg": null},
+    {"observation_id": "gps-5", "trip_id": "stops-bypass", "vehicle_id": "bus-01", "measured_at": "2026-11-28T08:00:28+00:00", "position": [0.0032339350228302774, 0.0], "accuracy_m": 1, "speed_kmh": 36, "heading_deg": null},
+    {"observation_id": "gps-6", "trip_id": "stops-bypass", "vehicle_id": "bus-01", "measured_at": "2026-11-28T08:00:33+00:00", "position": [0.003593261136478086, 0.0], "accuracy_m": 1, "speed_kmh": 36, "heading_deg": null}
   ]
 }

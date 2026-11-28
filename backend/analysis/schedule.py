@@ -1,4 +1,4 @@
-"""Compare saved stop visits with the arrival times of one trip plan."""
+"""Compare saved stop visits with the scheduled times of one trip plan."""
 
 import re
 from copy import deepcopy
@@ -8,7 +8,8 @@ from fractions import Fraction
 from backend.analysis.gps_quality import _INPUT, _SCHEMA, _instant
 from contracts.fixtures import JsonObject
 
-METHOD_REVISION = "stop-schedule-1"
+METHOD_REVISION = "stop-schedule-2"
+_LEGACY_VISIT_REVISIONS = {"stop-visits-1", "manual-stop-facts-1"}
 MIN_DELTA_S = -300
 MAX_DELTA_S = 900
 _PLAN = _INPUT.evolve(schema=_SCHEMA | {"$ref": "#/$defs/TripPlan"})
@@ -35,13 +36,14 @@ def assess_schedule(plan: JsonObject, visit_result: JsonObject) -> JsonObject:
     if not isinstance(visits, list) or len(visits) != len(plan["stops"]):
         raise ValueError("Expected one visit fact per planned stop")
 
+    legacy = visit_revision in _LEGACY_VISIT_REVISIONS
     stops = [
-        _assess_stop(plan["trip_id"], index, planned, visit)
+        _assess_stop(plan["trip_id"], index, planned, visit, first_departure=not legacy)
         for index, (planned, visit) in enumerate(zip(plan["stops"], visits, strict=True))
     ]
     return {
         "mode": "computed",
-        "method_revision": METHOD_REVISION,
+        "method_revision": "stop-schedule-1" if legacy else METHOD_REVISION,
         "plan_revision": plan["revision"],
         "settings": {"min_delta_s": MIN_DELTA_S, "max_delta_s": MAX_DELTA_S},
         "visit_mode": visit_mode,
@@ -51,7 +53,7 @@ def assess_schedule(plan: JsonObject, visit_result: JsonObject) -> JsonObject:
     }
 
 
-def _assess_stop(trip_id, index, planned, visit):
+def _assess_stop(trip_id, index, planned, visit, *, first_departure):
     if not isinstance(visit, dict) or (
         visit.get("trip_id") != trip_id
         or type(visit.get("stop_index")) is not int
@@ -63,7 +65,7 @@ def _assess_stop(trip_id, index, planned, visit):
     if "actual_at" not in visit:
         raise ValueError(f"Missing actual_at at stop index {index}")
     actual_at = visit["actual_at"]
-    planned_at = planned["arrival_at"]
+    planned_at = planned["departure_at"] if index == 0 and first_departure else planned["arrival_at"]
     status = visit.get("status")
     times = {"stop_id": planned["stop_id"], "planned_at": planned_at, "actual_at": actual_at, "status": status}
     _STOP_VISIT.validate(times)

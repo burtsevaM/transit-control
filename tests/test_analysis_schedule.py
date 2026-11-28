@@ -8,6 +8,7 @@ from pathlib import Path
 from jsonschema import ValidationError
 
 from backend.analysis.schedule import assess_schedule
+from backend.analysis.stop_visits import analyze_stop_visits
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -36,11 +37,21 @@ class ScheduleTest(unittest.TestCase):
         self.assertEqual((self.plan, self.visits), original)
 
         self.assert_schedule_rows(result, self.cases["expected"])
-        for planned, visit, assessed in zip(self.plan["stops"], self.visits["stops"], result["stops"], strict=True):
-            self.assertEqual(assessed["planned_at"], planned["arrival_at"])
-            self.assertNotEqual(assessed["planned_at"], planned["departure_at"])
+        for index, (planned, visit, assessed) in enumerate(
+            zip(self.plan["stops"], self.visits["stops"], result["stops"], strict=True),
+        ):
+            expected_field = "departure_at" if index == 0 else "arrival_at"
+            self.assertEqual(assessed["planned_at"], planned[expected_field])
             for key, value in visit.items():
                 self.assertEqual(assessed[key], value)
+
+    def test_legacy_visit_facts_keep_their_original_arrival_comparison(self):
+        legacy = self.visits | {"method_revision": "stop-visits-1"}
+        result = assess_schedule(self.plan, legacy)
+        first = result["stops"][0]
+        self.assertEqual(result["method_revision"], "stop-schedule-1")
+        self.assertEqual(first["planned_at"], self.plan["stops"][0]["arrival_at"])
+        self.assertEqual(first["delta_s"], -271)
 
     def test_equivalent_offsets_and_midnight(self):
         self.visits["stops"][1]["actual_at"] = "2026-11-28T08:35:00+05:00"
@@ -125,6 +136,25 @@ class ScheduleTest(unittest.TestCase):
                 self.assertEqual(result["visit_mode"], "computed")
                 self.assert_schedule_rows(result, case["expected"])
                 self.assertEqual(result, assess_schedule(read_json(path)["plan"], visits))
+
+    def test_two_visits_with_observations_before_and_after_a_detour(self):
+        request = read_json(EXAMPLES / "observed-detour.json")
+        observations = request["observations"]
+        observations.append(observations[0] | {
+            "observation_id": "start-previous", "measured_at": "2026-11-28T07:59:59Z",
+        })
+        endpoint = request["plan"]["coordinates"][-1][0]
+        for metres, measured_at in (
+            (360, "08:00:50"), (480, "08:01:00"), (560, "08:01:10"), (600, "08:01:15"),
+        ):
+            observations.append(observations[0] | {
+                "observation_id": f"follow-{metres}", "position": [endpoint * metres / 600, 0],
+                "measured_at": f"2026-11-28T{measured_at}Z",
+            })
+
+        result = assess_schedule(request["plan"], analyze_stop_visits(request))
+        self.assertEqual([row["status"] for row in result["stops"]], ["visited", "visited"])
+        self.assertEqual([row["delta_s"] for row in result["stops"]], [0, 20])
 
     def assert_schedule_rows(self, result, expected):
         self.assertEqual(len(result["stops"]), len(expected))
