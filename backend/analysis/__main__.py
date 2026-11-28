@@ -19,11 +19,14 @@ def main():
     parser.add_argument("--stop-radius-m", type=float, help="Shared radius for stop, schedule and trip analysis")
     parser.add_argument("--vehicle-id", help="Vehicle ID for trip analysis without observations")
     parser.add_argument("--verdict-details", action="store_true", help="Include local analysis facts and settings")
+    parser.add_argument("--profiles", type=Path, metavar="PROFILES.json", help="Compare local verdict profiles")
     args = parser.parse_args()
     if args.stop_radius_m is not None and not (args.analyze_stops or args.analyze_schedule or args.analyze_trip):
         parser.error("--stop-radius-m requires --analyze-stops, --analyze-schedule or --analyze-trip")
     if (args.vehicle_id is not None or args.verdict_details) and args.analyze_trip is None:
         parser.error("--vehicle-id and --verdict-details require --analyze-trip")
+    if args.profiles is not None and args.analyze_trip is None:
+        parser.error("--profiles requires --analyze-trip")
     input_path = (
         args.prepare or args.detect or args.analyze_path or args.analyze_stops
         or args.analyze_schedule or args.analyze_trip
@@ -49,8 +52,11 @@ def main():
                 visits = json.loads(visits_path.read_text(encoding="utf-8"))
                 result = assess_schedule(request, visits)
             elif args.analyze_trip:
-                run = analyze_trip(request, stop_radius_m=radius, vehicle_id=args.vehicle_id)
-                result = run if args.verdict_details else run["analysis"]
+                profiles = json.loads(args.profiles.read_text(encoding="utf-8")) if args.profiles else None
+                if args.profiles and profiles is None:
+                    raise ValueError("Expected a non-empty array of verdict profiles")
+                run = analyze_trip(request, stop_radius_m=radius, vehicle_id=args.vehicle_id, profiles=profiles)
+                result = run if args.verdict_details or args.profiles else run["analysis"]
             elif args.analyze_schedule or args.analyze_stops:
                 visits = analyze_stop_visits(request, stop_radius_m=radius)
                 result = assess_schedule(request["plan"], visits) if args.analyze_schedule else visits
