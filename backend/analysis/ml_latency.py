@@ -4,7 +4,6 @@ import argparse
 import json
 import os
 import platform
-import resource
 from hashlib import sha256
 from itertools import groupby
 from pathlib import Path
@@ -27,6 +26,15 @@ DEFAULT_OUTPUT = Path("data/generated/math-delivery-latency")
 REVISION = "delivery-prefix-latency-1"
 DETECTORS = ("math", "rf", "gru", "hybrid")
 _DELIVERY = _INPUT.evolve(schema=_SCHEMA | {"$ref": "#/$defs/Delivery"})
+
+
+def _peak_rss_bytes():
+    try:
+        import resource
+    except ImportError:
+        return None
+    peak = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+    return peak if platform.system() == "Darwin" else peak * 1024
 
 
 def _deliveries(raw):
@@ -372,10 +380,10 @@ def benchmark(corpus_path, rf_dir, gru_dir, output):
         write_json(stage / "replay.json", {"settings": settings, "replays": replay})
         write_json(stage / "qa-report.json", {"revision": REVISION, "matching": MATCH_POLICY,
                                                "qa_reference_sha256": sha256(refs_raw).hexdigest(), "replays": qa})
-        peak = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
         write_json(stage / "timings.json", {
-            "revision": REVISION, "conditions": conditions | {"compute_threads": 1, "peak_rss_bytes":
-                peak if platform.system() == "Darwin" else peak * 1024},
+            "revision": REVISION, "conditions": conditions | {
+                "compute_threads": 1, "peak_rss_bytes": _peak_rss_bytes(),
+            },
             "counts": settings["counts"], "summary": _timing_summary(timings), "replays": timings,
         })
         stage.rename(output)
