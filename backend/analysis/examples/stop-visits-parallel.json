@@ -1,0 +1,93 @@
+{
+  "plan": {
+    "trip_id": "stops-parallel",
+    "route_id": "shape",
+    "city_id": "synthetic",
+    "revision": "stops-1",
+    "coordinates": [
+      [
+        0.0,
+        0.0
+      ],
+      [
+        0.0017966305682390435,
+        0.0
+      ],
+      [
+        0.0017966305682390435,
+        7.234955816403017e-05
+      ],
+      [
+        0.0,
+        7.234955816403017e-05
+      ]
+    ],
+    "road_ids": [
+      "leg-0",
+      "leg-1",
+      "leg-2"
+    ],
+    "stops": [
+      {
+        "stop_id": "start",
+        "name": "Начальная",
+        "position": [
+          0.0,
+          0.0
+        ],
+        "arrival_at": "2026-11-28T08:00:00+00:00",
+        "departure_at": "2026-11-28T08:00:00+00:00"
+      },
+      {
+        "stop_id": "outbound",
+        "name": "Школьная",
+        "position": [
+          0.0004940734062657368,
+          0.0
+        ],
+        "arrival_at": "2026-11-28T08:00:07+00:00",
+        "departure_at": "2026-11-28T08:00:07+00:00"
+      },
+      {
+        "stop_id": "inbound",
+        "name": "Школьная",
+        "position": [
+          0.0004940734062657368,
+          7.234955816403017e-05
+        ],
+        "arrival_at": "2026-11-28T08:00:30+00:00",
+        "departure_at": "2026-11-28T08:00:30+00:00"
+      },
+      {
+        "stop_id": "end",
+        "name": "Конечная",
+        "position": [
+          0.0,
+          7.234955816403017e-05
+        ],
+        "arrival_at": "2026-11-28T08:00:34+00:00",
+        "departure_at": "2026-11-28T08:00:34+00:00"
+      }
+    ]
+  },
+  "observations": [
+    {"observation_id": "gps-start", "trip_id": "stops-parallel", "vehicle_id": "bus-01", "measured_at": "2026-11-28T07:59:59+00:00", "position": [0.0, 0.0], "accuracy_m": 1, "speed_kmh": 36, "heading_deg": null},
+    {"observation_id": "gps-0", "trip_id": "stops-parallel", "vehicle_id": "bus-01", "measured_at": "2026-11-28T08:00:00+00:00", "position": [0.00013474729261792824, 0.0], "accuracy_m": 1, "speed_kmh": 36, "heading_deg": null},
+    {"observation_id": "gps-3", "trip_id": "stops-parallel", "vehicle_id": "bus-01", "measured_at": "2026-11-28T08:00:03+00:00", "position": [0.0003144103494418325, 0.0], "accuracy_m": 1, "speed_kmh": 36, "heading_deg": null},
+    {"observation_id": "gps-6", "trip_id": "stops-parallel", "vehicle_id": "bus-01", "measured_at": "2026-11-28T08:00:06+00:00", "position": [0.0004940734062657368, 5.4262168623022754e-05], "accuracy_m": 1, "speed_kmh": 36, "heading_deg": null},
+    {"observation_id": "gps-9", "trip_id": "stops-parallel", "vehicle_id": "bus-01", "measured_at": "2026-11-28T08:00:09+00:00", "position": [0.000673736463089641, 0.0], "accuracy_m": 1, "speed_kmh": 36, "heading_deg": null},
+    {"observation_id": "gps-12", "trip_id": "stops-parallel", "vehicle_id": "bus-01", "measured_at": "2026-11-28T08:00:12+00:00", "position": [0.0008533995199135454, 0.0], "accuracy_m": 1, "speed_kmh": 36, "heading_deg": null},
+    {"observation_id": "gps-14", "trip_id": "stops-parallel", "vehicle_id": "bus-01", "measured_at": "2026-11-28T08:00:14+00:00", "position": [0.001122894105149402, 0], "accuracy_m": 1, "speed_kmh": 36, "heading_deg": null},
+    {"observation_id": "gps-16", "trip_id": "stops-parallel", "vehicle_id": "bus-01", "measured_at": "2026-11-28T08:00:16+00:00", "position": [0.0013923886903852583, 0], "accuracy_m": 1, "speed_kmh": 36, "heading_deg": null},
+    {"observation_id": "gps-18", "trip_id": "stops-parallel", "vehicle_id": "bus-01", "measured_at": "2026-11-28T08:00:18+00:00", "position": [0.0016618832756211148, 0], "accuracy_m": 1, "speed_kmh": 36, "heading_deg": null},
+    {"observation_id": "gps-19", "trip_id": "stops-parallel", "vehicle_id": "bus-01", "measured_at": "2026-11-28T08:00:19+00:00", "position": [0.001796630568239043, 0], "accuracy_m": 1, "speed_kmh": 36, "heading_deg": null},
+    {"observation_id": "gps-20", "trip_id": "stops-parallel", "vehicle_id": "bus-01", "measured_at": "2026-11-28T08:00:20+00:00", "position": [0.001796630568239043, 7.234955816403017e-05], "accuracy_m": 1, "speed_kmh": 36, "heading_deg": null},
+    {"observation_id": "gps-22", "trip_id": "stops-parallel", "vehicle_id": "bus-01", "measured_at": "2026-11-28T08:00:22+00:00", "position": [0.0015720517472091627, 7.234955816403017e-05], "accuracy_m": 1, "speed_kmh": 36, "heading_deg": null},
+    {"observation_id": "gps-24", "trip_id": "stops-parallel", "vehicle_id": "bus-01", "measured_at": "2026-11-28T08:00:24+00:00", "position": [0.001302557161973306, 7.234955816403017e-05], "accuracy_m": 1, "speed_kmh": 36, "heading_deg": null},
+    {"observation_id": "gps-26", "trip_id": "stops-parallel", "vehicle_id": "bus-01", "measured_at": "2026-11-28T08:00:26+00:00", "position": [0.0010330625767374496, 7.234955816403017e-05], "accuracy_m": 1, "speed_kmh": 36, "heading_deg": null},
+    {"observation_id": "gps-28", "trip_id": "stops-parallel", "vehicle_id": "bus-01", "measured_at": "2026-11-28T08:00:28+00:00", "position": [0.0007635679915015932, 7.234955816403017e-05], "accuracy_m": 1, "speed_kmh": 36, "heading_deg": null},
+    {"observation_id": "gps-30", "trip_id": "stops-parallel", "vehicle_id": "bus-01", "measured_at": "2026-11-28T08:00:30+00:00", "position": [0.0004940734062657368, 7.234955816403017e-05], "accuracy_m": 1, "speed_kmh": 36, "heading_deg": null},
+    {"observation_id": "gps-32", "trip_id": "stops-parallel", "vehicle_id": "bus-01", "measured_at": "2026-11-28T08:00:32+00:00", "position": [0.00022457882102988038, 7.234955816403017e-05], "accuracy_m": 1, "speed_kmh": 36, "heading_deg": null},
+    {"observation_id": "gps-34", "trip_id": "stops-parallel", "vehicle_id": "bus-01", "measured_at": "2026-11-28T08:00:34+00:00", "position": [0.0, 7.234955816403017e-05], "accuracy_m": 1, "speed_kmh": 36, "heading_deg": null}
+  ]
+}
