@@ -23,7 +23,8 @@ class TelemetryContext:
     sample_interval_s: float
     profiles: list[Event] = field(default_factory=list)
     drift_states: dict[int, tuple[float, float, float]] = field(default_factory=dict)
-    outage_counts: dict[int, int] = field(default_factory=dict)
+    next_transmission_at: float = float("-inf")
+    flush_step_s: float = 0.0
     grid_by_obs: dict[str, int] = field(default_factory=dict)
     spans: dict[int, list[list[Any]]] = field(default_factory=dict)
 
@@ -215,8 +216,8 @@ def measure(
             if event.kind == "gps_noise":
                 sigma = parameters["sigma_m"]
                 if context is not None:
-                    acc = parameters.get("reported_accuracy_m", sigma)
-                    accuracy = _combine_accuracy(accuracy, acc)
+                    if "reported_accuracy_m" in parameters:
+                        accuracy = _combine_accuracy(accuracy, parameters["reported_accuracy_m"])
                     if sigma:
                         position = offset(position, rng.gauss(0, sigma), rng.gauss(0, sigma))
                 else:
@@ -226,8 +227,8 @@ def measure(
                     position = offset(position, rng.gauss(0, sigma), rng.gauss(0, sigma))
             elif event.kind == "gps_drift":
                 assert context is not None
-                acc = parameters.get("reported_accuracy_m", parameters["sigma_m"])
-                accuracy = _combine_accuracy(accuracy, acc)
+                if "reported_accuracy_m" in parameters:
+                    accuracy = _combine_accuracy(accuracy, parameters["reported_accuracy_m"])
                 position = _apply_drift(context.drift_states, event, measured_at, rng, position)
             elif event.kind == "gps_spoof":
                 position = parameters["position"]
@@ -297,25 +298,11 @@ def deliver(
                 packets.append((when, {"received_at": stamp(when), "observation": observation}))
         return packets
 
-    outage_buffers: dict[int, tuple[Event, list[tuple[JsonObject, float, list[float]]]]] = {}
-
-    def _flush_outages(up_to: float | None) -> None:
-        ready = sorted(
-            (item for item in outage_buffers.values() if up_to is None or item[0].end <= up_to),
-            key=lambda item: (item[0].end, item[0].index),
-        )
-        for outage_event, items in ready:
-            step_s = outage_event.parameters.get("flush_step_s", 0.0)
-            for buf_obs, extra_delay, repeats in items:
-                k = context.outage_counts.get(outage_event.index, 0)
-                context.outage_counts[outage_event.index] = k + 1
-                received_at = outage_event.end + k * step_s + extra_delay
-                for when in [received_at, *(received_at + delay for delay in repeats)]:
-                    packets.append((when, {"received_at": stamp(when), "observation": buf_obs}))
-            del outage_buffers[outage_event.index]
-
+    outage_events = sorted(
+        (event for event in delivery_events if event.kind == "delivery_outage"),
+        key=lambda event: event.start,
+    )
     for measured_at, observation in observations:
-        _flush_outages(measured_at)
         obs_id = observation["observation_id"]
         grid_idx = context.grid_by_obs[obs_id]
         active = [event for event in delivery_events if event.active(measured_at)]
@@ -327,10 +314,8 @@ def deliver(
 
         extra_delay = 0.0
         repeats = []
-        outages = []
         for event in active:
             if event.kind == "delivery_outage":
-                outages.append(event)
                 _record_grid(context.spans, event.index, grid_idx, measured_at, obs_id)
                 continue
             seconds = event.parameters["seconds"]
@@ -342,13 +327,18 @@ def deliver(
                 continue
             _record_grid(context.spans, event.index, grid_idx, measured_at, obs_id)
 
-        if outages:
-            target = max(outages, key=lambda ev: (ev.end, ev.index))
-            outage_buffers.setdefault(target.index, (target, []))[1].append((observation, extra_delay, repeats))
-        else:
-            received_at = measured_at + extra_delay
-            for when in [received_at, *(received_at + delay for delay in repeats)]:
-                packets.append((when, {"received_at": stamp(when), "observation": observation}))
+        # Reserve the transmitter in measurement order, including points sampled during a drain.
+        # Network delay and repeat envelopes are applied after the original packet is transmitted.
+        transmitted_at = max(measured_at, context.next_transmission_at)
+        spacing = context.flush_step_s if measured_at <= context.next_transmission_at else 0.0
+        for outage in outage_events:
+            if outage.active(transmitted_at):
+                transmitted_at = outage.end
+                spacing = outage.parameters.get("flush_step_s", 0.0)
+        context.next_transmission_at = transmitted_at + spacing
+        context.flush_step_s = spacing
+        received_at = transmitted_at + extra_delay
+        for when in [received_at, *(received_at + delay for delay in repeats)]:
+            packets.append((when, {"received_at": stamp(when), "observation": observation}))
 
-    _flush_outages(None)
     return packets

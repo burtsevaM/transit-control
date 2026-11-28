@@ -717,7 +717,7 @@ def run(request: JsonObject) -> JsonObject:
         previous = None
         applied_outliers: set[int] = set()
         drift_states: dict[int, tuple[float, float, float]] = {}
-        outage_counts: dict[int, int] = {}
+        next_transmission_at, flush_step_s = float("-inf"), 0.0
         for plan, path, stops in trips:
             trip = plan["trip_id"]
             if previous:
@@ -759,12 +759,13 @@ def run(request: JsonObject) -> JsonObject:
                 sample_interval_s=sample_interval_s,
                 profiles=profiles,
                 drift_states=drift_states,
-                outage_counts=outage_counts,
+                next_transmission_at=next_transmission_at, flush_step_s=flush_step_s,
             ) if is_v2 else None
             samples = ((tick, at, fix(at)) for tick, at in ticks)
             observations = measure(samples, events, effects, applied_outliers, seed, vehicle, trip, stamp, context=ctx)
             packets.extend(deliver(observations, events, effects, stamp, context=ctx))
             if ctx is not None:
+                next_transmission_at, flush_step_s = ctx.next_transmission_at, ctx.flush_step_s
                 actual_events = sorted(
                     [
                         (start, end, event.index, event, event.parameters)

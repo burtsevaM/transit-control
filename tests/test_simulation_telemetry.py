@@ -189,6 +189,13 @@ class SimulationTelemetryTest(unittest.TestCase):
         obs_distinct = _by_measured(simulate(req_distinct)["deliveries"])
         self.assertEqual(obs_distinct[_stamp(10)]["accuracy_m"], 18.5)
 
+        del req_distinct["config"]["scenario"][0]["parameters"]["reported_accuracy_m"]
+        req_distinct["config"]["scenario"].append(_event("gps_drift", 0, 30, trip_id="trip-01", sigma_m=6, tau_s=30))
+        self.assertIsNone(_by_measured(simulate(req_distinct)["deliveries"])[_stamp(10)]["accuracy_m"])
+        req_distinct["config"]["scenario"].append(_event("telemetry_profile", 0, 200, vehicle_id="*", default_accuracy_m=5))
+        self.assertEqual(_by_measured(simulate(req_distinct)["deliveries"])[_stamp(10)]["accuracy_m"], 5)
+
+
     def test_v2_gps_drift_reproducible_autocorrelated_and_advances_across_loss(self):
         base = simulate(_straight_request(simulator=ENGINE_V2, sample_interval_s=5))
         req = _straight_request(simulator=ENGINE_V2, sample_interval_s=5)
@@ -335,6 +342,9 @@ class SimulationTelemetryTest(unittest.TestCase):
             if d["observation"]["measured_at"] in (_stamp(90), _stamp(100))
         ]
         self.assertEqual(flushed_step, [(_stamp(110), _stamp(90)), (_stamp(112), _stamp(100))])
+        recovery = next(p for p in deliveries if p["observation"]["measured_at"] == _stamp(110))
+        self.assertEqual(recovery["received_at"], _stamp(114))
+
 
     def test_surgut_demo_math_deviations_and_verdict_python_and_cli(self):
         base = json.loads(SURGUT_DEMO.read_text(encoding="utf-8"))
