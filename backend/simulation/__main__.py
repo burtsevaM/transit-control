@@ -4,7 +4,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from backend.simulation import simulate
-from contracts.fixtures import JsonObject, analysis_input, simulation_input
+from contracts.fixtures import JsonObject, simulation_input
 
 
 def write_json(path: Path, value: object) -> None:
@@ -17,6 +17,7 @@ def export(output: Path, request: JsonObject, result: JsonObject) -> None:
     output.parent.mkdir(parents=True, exist_ok=True)
     truths = {row["trip_id"]: row for row in result["ground_truth"]}
     deliveries = result["deliveries"]
+    observations_by_trip: dict[str, list[JsonObject]] = {}
     with TemporaryDirectory(dir=output.parent) as workspace:
         directory = Path(workspace) / "run"
         directory.mkdir()
@@ -24,11 +25,16 @@ def export(output: Path, request: JsonObject, result: JsonObject) -> None:
         write_json(directory / "plans.json", request["plans"])
         with (directory / "telemetry.ndjson").open("w", encoding="utf-8") as stream:
             for delivery in deliveries:
+                obs = delivery["observation"]
+                observations_by_trip.setdefault(obs["trip_id"], []).append(obs)
                 stream.write(json.dumps(delivery, ensure_ascii=False, allow_nan=False) + "\n")
         for index, plan in enumerate(request["plans"], 1):
             trip = directory / f"trip-{index:02d}"
             trip.mkdir()
-            write_json(trip / "analysis-input.json", analysis_input(plan, deliveries))
+            write_json(trip / "analysis-input.json", {
+                "plan": plan,
+                "observations": observations_by_trip.get(plan["trip_id"], []),
+            })
             write_json(trip / "qa-ground-truth.json", truths[plan["trip_id"]])
         directory.rename(output)
 

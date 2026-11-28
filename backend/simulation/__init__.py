@@ -1,11 +1,23 @@
 """SIM owns the SimulationInput → SimulationResult port."""
 
 import json
+from functools import lru_cache
 from pathlib import Path
 
 from contracts.fixtures import JsonObject, example, simulation_input
 
 from .engine import run
+
+
+@lru_cache(maxsize=2)
+def _input_validator(schema_path: Path):
+    from jsonschema import Draft202012Validator
+
+    schema = json.loads(schema_path.read_text(encoding="utf-8"))
+    return Draft202012Validator(
+        schema | {"$ref": "#/$defs/SimulationInput"},
+        format_checker=Draft202012Validator.FORMAT_CHECKER,
+    )
 
 
 def simulate_fixture(request: JsonObject) -> JsonObject:
@@ -25,14 +37,10 @@ def simulate(request: JsonObject) -> JsonObject:
     if request == simulation_input():
         return simulate_fixture(request)
 
-    from jsonschema import Draft202012Validator, ValidationError
+    from jsonschema import ValidationError
 
     schema_path = Path(__file__).resolve().parents[2] / "contracts/foundation-v1.schema.json"
-    schema = json.loads(schema_path.read_text(encoding="utf-8"))
-    validator = Draft202012Validator(
-        schema | {"$ref": "#/$defs/SimulationInput"},
-        format_checker=Draft202012Validator.FORMAT_CHECKER,
-    )
+    validator = _input_validator(schema_path)
     try:
         validator.validate(request)
     except ValidationError as error:
