@@ -161,3 +161,24 @@ python -m unittest tests.test_analysis_stop_visits tests.test_analysis_schedule 
 - Плановая отметка первой остановки берётся из `departure_at`, остальных — из `arrival_at`. Сохранённые факты предыдущей версии `stop-visits-1` воспроизводятся со сравнением по `arrival_at` для всех остановок. Для расчёта по уточнённым правилам заново запустите анализ на исходном треке. Выход используется для зачёта на этапе 5. Публичный `AnalysisResult` и HTTP-демо используют учебный ответ с `mode: fixture`. [Правила контроля рейса](../../docs/01_AI_NATIVE_TECHNICAL_SPEC.md#trip-rules) · [Ожидания QA](../../validation/scenarios/schedule.json)
 
 В подробном отчёте NimBus план, фактический вход и отклонение показаны отдельно. GTFS Realtime задаёт знак в секундах и различает пропуск и отсутствие данных. У TriMet применяется асимметричное окно своевременности, а его границы и плановая отметка определены правилами самого оператора. Transit Control использует допуски своего заказчика и подтверждённые GPS-отметки каждой остановки. [NimBus](https://help.wialon.com/en/nimbus/user-guide/user-interface/reports) · [GTFS Realtime](https://gtfs.org/documentation/realtime/reference/#message-stoptimeevent) · [TriMet](https://trimet.org/about/dashboard/index.htm)
+
+## Базовый зачёт рейса
+
+```bash
+python -m backend.analysis --analyze-trip backend/analysis/examples/verdict-detour.json
+python -m backend.analysis --analyze-trip backend/analysis/examples/verdict-detour.json \
+  --stop-radius-m 100 --verdict-details
+python -m unittest tests.test_analysis_verdict -v
+```
+
+Офлайн-запуск принимает один сохранённый `AnalysisInput` и выдаёт `AnalysisResult` v1 с `mode: computed`. Базовый контрольный профиль `baseline-all-stops-1` требует своевременного посещения каждого вхождения в плане. Доля `stop_coverage` делит число подтверждённых посещений на число всех плановых вхождений, включая повторяющиеся `stop_id`. Посещение раньше или позже допуска входит в эту долю и ведёт к незачёту. Подтверждённый пропуск и нехватка GPS дают разные причины. Подтверждённый сход остаётся в `events` и связан с отчётом через `event_ids`.
+
+Используются [согласованные правила этапа 4](MATH_IMPLEMENTATION_PLAN.md#согласованные-правила-этапа-4). Радиус по умолчанию 50 м, можно передать 100 м. Первая остановка сверяется с отправлением, последующие — с прибытием. Границы окна от −300 до +900 с включительны. Вердикт использует готовые статусы расписания. Для сохранённых фактов `stop-visits-1` и `manual-stop-facts-1` расчёт версией `stop-schedule-1` сохраняет сравнение с прибытием и у первой остановки.
+
+Качество GPS учитывается отдельно от вердикта. При наличии пригодных измерений неизвестное посещение ограничивает оценку качества значением `partial`. При полном отсутствии пригодных измерений качество равно `insufficient`. Если в сохранённом входе отсутствуют наблюдения, передайте `--vehicle-id` с известным ID автобуса. Источник ID для подключения через приложение согласуется с BACK. Для записанного трека используется ID из наблюдений.
+
+`--verdict-details` добавляет локальную обёртку с тремя полями. `analysis` содержит ответ v1, `schedule` — статусы, отклонения, доказательства, версии плана и расчётов и настройки посещения, `route` — настройки и версии детекции, интервалы пропусков и диагностику. Функция `analyze_trip` из `backend.analysis.verdict` возвращает ту же обёртку. Для повтора сохраните её вместе со входом. Для SIM отдельно сохраните seed, начальное модельное время и версии входов.
+
+На [треке с объездом](examples/verdict-detour.json) обе остановки подтверждены вовремя, сход около 180 м остаётся отдельным событием, итог — зачёт. [Независимые ожидания QA](../../validation/scenarios/baseline-verdict.json) хранятся отдельно от `AnalysisInput`. Отдельный учёт доли посещений и сходов следует подходу NimBus, а оценка полноты наблюдений рядом с расписанием — подходу Swiftly. [NimBus](https://help.wialon.com/en/nimbus/user-guide/user-interface/reports) · [Swiftly](https://www.goswift.ly/blog/on-time-performance-measurement-best-practices)
+
+Публичный `analyze` и HTTP-демо используют `mode: fixture`. Профили КП/ОП рассматриваются в [#55](https://github.com/burtsevaM/transit-control/issues/55), подключение расчёта к BACK, WEB и QA относится к этапу 6.
