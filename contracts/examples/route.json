@@ -1,0 +1,11 @@
+{
+  "route_id": "ROUTE-01",
+  "geometry": {
+    "type": "LineString",
+    "coordinates": [[73.3900, 61.2500], [73.3940, 61.2500], [73.3975, 61.2500]]
+  },
+  "stops": [
+    {"stop_id": "A", "name": "Начальная", "longitude": 73.3900, "latitude": 61.2500},
+    {"stop_id": "B", "name": "Конечная", "longitude": 73.3975, "latitude": 61.2500}
+  ]
+}

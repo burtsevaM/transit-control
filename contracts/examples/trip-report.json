@@ -1,0 +1,15 @@
+{
+  "trip_id": "TRIP-01",
+  "vehicle_id": "BUS-01",
+  "route_id": "ROUTE-01",
+  "stop_times": [
+    {"stop_id": "A", "planned_at": "2026-11-28T06:00:00Z", "actual_at": "2026-11-28T06:00:00Z"},
+    {"stop_id": "B", "planned_at": "2026-11-28T06:02:00Z", "actual_at": "2026-11-28T06:02:03Z"}
+  ],
+  "stop_coverage": 1,
+  "events": ["EVENT-01"],
+  "verdict": "fail",
+  "reasons": ["Подтверждён сход с маршрута между остановками А и Б."],
+  "observation_quality": "sufficient",
+  "rule_version": "demo-1"
+}

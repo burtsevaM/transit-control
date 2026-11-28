@@ -1,0 +1,8 @@
+{
+  "trip_id": "TRIP-01",
+  "route_id": "ROUTE-01",
+  "stops": [
+    {"stop_id": "A", "arrival_at": "2026-11-28T06:00:00Z", "departure_at": "2026-11-28T06:00:05Z"},
+    {"stop_id": "B", "arrival_at": "2026-11-28T06:02:00Z", "departure_at": "2026-11-28T06:02:05Z"}
+  ]
+}

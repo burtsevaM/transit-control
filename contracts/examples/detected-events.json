@@ -1,0 +1,13 @@
+[
+  {
+    "event_id": "EVENT-01",
+    "trip_id": "TRIP-01",
+    "type": "route_deviation",
+    "start_at": "2026-11-28T06:00:40Z",
+    "end_at": "2026-11-28T06:01:20Z",
+    "duration_sec": 40,
+    "max_distance_m": 111,
+    "route_segment_index": 0,
+    "geometry": {"type": "LineString", "coordinates": [[73.3922, 61.2509], [73.3941, 61.2510], [73.3965, 61.2500]]}
+  }
+]

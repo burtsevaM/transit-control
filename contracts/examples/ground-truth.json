@@ -1,0 +1,14 @@
+{
+  "trip_id": "TRIP-01",
+  "seed": 7,
+  "true_track": [
+    {"timestamp": "2026-11-28T06:00:00Z", "longitude": 73.3900, "latitude": 61.2500},
+    {"timestamp": "2026-11-28T06:00:38Z", "longitude": 73.3922, "latitude": 61.2509},
+    {"timestamp": "2026-11-28T06:01:18Z", "longitude": 73.3965, "latitude": 61.2500},
+    {"timestamp": "2026-11-28T06:02:03Z", "longitude": 73.3975, "latitude": 61.2500}
+  ],
+  "events": [
+    {"type": "route_deviation", "start_at": "2026-11-28T06:00:38Z", "end_at": "2026-11-28T06:01:18Z"}
+  ],
+  "reference_verdict": "fail"
+}
