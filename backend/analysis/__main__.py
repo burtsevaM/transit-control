@@ -14,12 +14,20 @@ def main():
     modes.add_argument("--analyze-path", type=Path, metavar="ANALYSIS_INPUT.json")
     modes.add_argument("--analyze-stops", type=Path, metavar="ANALYSIS_INPUT.json")
     modes.add_argument("--analyze-schedule", type=Path, metavar="ANALYSIS_INPUT.json")
+    modes.add_argument("--analyze-trip", type=Path, metavar="ANALYSIS_INPUT.json")
     modes.add_argument("--schedule-facts", type=Path, nargs=2, metavar=("TRIP_PLAN.json", "STOP_VISITS.json"))
-    parser.add_argument("--stop-radius-m", type=float, help="Shared radius for stop and schedule analysis")
+    parser.add_argument("--stop-radius-m", type=float, help="Shared radius for stop, schedule and trip analysis")
+    parser.add_argument("--vehicle-id", help="Vehicle ID for trip analysis without observations")
+    parser.add_argument("--verdict-details", action="store_true", help="Include local analysis facts and settings")
     args = parser.parse_args()
-    if args.stop_radius_m is not None and not (args.analyze_stops or args.analyze_schedule):
-        parser.error("--stop-radius-m requires --analyze-stops or --analyze-schedule")
-    input_path = args.prepare or args.detect or args.analyze_path or args.analyze_stops or args.analyze_schedule
+    if args.stop_radius_m is not None and not (args.analyze_stops or args.analyze_schedule or args.analyze_trip):
+        parser.error("--stop-radius-m requires --analyze-stops, --analyze-schedule or --analyze-trip")
+    if (args.vehicle_id is not None or args.verdict_details) and args.analyze_trip is None:
+        parser.error("--vehicle-id and --verdict-details require --analyze-trip")
+    input_path = (
+        args.prepare or args.detect or args.analyze_path or args.analyze_stops
+        or args.analyze_schedule or args.analyze_trip
+    )
     if args.schedule_facts:
         input_path, visits_path = args.schedule_facts
     if input_path is None:
@@ -32,14 +40,18 @@ def main():
         from backend.analysis.route_progress import analyze_route_progress
         from backend.analysis.schedule import assess_schedule
         from backend.analysis.stop_visits import DEFAULT_STOP_RADIUS_M, analyze_stop_visits
+        from backend.analysis.verdict import analyze_trip
 
         try:
             request = json.loads(input_path.read_text(encoding="utf-8"))
+            radius = DEFAULT_STOP_RADIUS_M if args.stop_radius_m is None else args.stop_radius_m
             if args.schedule_facts:
                 visits = json.loads(visits_path.read_text(encoding="utf-8"))
                 result = assess_schedule(request, visits)
+            elif args.analyze_trip:
+                run = analyze_trip(request, stop_radius_m=radius, vehicle_id=args.vehicle_id)
+                result = run if args.verdict_details else run["analysis"]
             elif args.analyze_schedule or args.analyze_stops:
-                radius = DEFAULT_STOP_RADIUS_M if args.stop_radius_m is None else args.stop_radius_m
                 visits = analyze_stop_visits(request, stop_radius_m=radius)
                 result = assess_schedule(request["plan"], visits) if args.analyze_schedule else visits
             elif args.analyze_path:

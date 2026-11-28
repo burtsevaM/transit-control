@@ -138,20 +138,7 @@ class ScheduleTest(unittest.TestCase):
                 self.assertEqual(result, assess_schedule(read_json(path)["plan"], visits))
 
     def test_two_visits_with_observations_before_and_after_a_detour(self):
-        request = read_json(EXAMPLES / "observed-detour.json")
-        observations = request["observations"]
-        observations.append(observations[0] | {
-            "observation_id": "start-previous", "measured_at": "2026-11-28T07:59:59Z",
-        })
-        endpoint = request["plan"]["coordinates"][-1][0]
-        for metres, measured_at in (
-            (360, "08:00:50"), (480, "08:01:00"), (560, "08:01:10"), (600, "08:01:15"),
-        ):
-            observations.append(observations[0] | {
-                "observation_id": f"follow-{metres}", "position": [endpoint * metres / 600, 0],
-                "measured_at": f"2026-11-28T{measured_at}Z",
-            })
-
+        request = read_json(EXAMPLES / "verdict-detour.json")
         result = assess_schedule(request["plan"], analyze_stop_visits(request))
         self.assertEqual([row["status"] for row in result["stops"]], ["visited", "visited"])
         self.assertEqual([row["delta_s"] for row in result["stops"]], [0, 20])

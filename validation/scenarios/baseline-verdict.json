@@ -1,0 +1,84 @@
+{
+  "case_id": "baseline-verdict",
+  "rules_revision": "baseline-all-stops-1",
+  "cases": [
+    {
+      "input": "stop-visits-forward.json",
+      "radius_m": 50,
+      "statuses": ["visited", "visited", "visited"],
+      "deltas_s": [2, -1, -2],
+      "confirmed_count": 3,
+      "data_quality": "sufficient",
+      "verdict": "pass",
+      "event_count": 0
+    },
+    {
+      "input": "stop-visits-bypass.json",
+      "radius_m": 50,
+      "statuses": ["visited", "missed", "visited"],
+      "deltas_s": [8, null, -12],
+      "confirmed_count": 2,
+      "data_quality": "sufficient",
+      "verdict": "fail",
+      "reason": "подтверждён пропуск остановки",
+      "event_count": 0
+    },
+    {
+      "input": "stop-visits-bypass.json",
+      "radius_m": 100,
+      "statuses": ["visited", "unknown", "visited"],
+      "deltas_s": [8, null, -12],
+      "confirmed_count": 2,
+      "data_quality": "partial",
+      "verdict": "fail",
+      "reason": "недостаточно данных GPS",
+      "event_count": 0
+    },
+    {
+      "input": "verdict-detour.json",
+      "radius_m": 50,
+      "statuses": ["visited", "visited"],
+      "deltas_s": [0, 20],
+      "confirmed_count": 2,
+      "data_quality": "sufficient",
+      "verdict": "pass",
+      "event_count": 1
+    },
+    {
+      "input": "verdict-detour.json",
+      "radius_m": 100,
+      "statuses": ["visited", "visited"],
+      "deltas_s": [0, 20],
+      "confirmed_count": 2,
+      "data_quality": "sufficient",
+      "verdict": "pass",
+      "event_count": 1
+    },
+    {
+      "input": "observed-detour.json",
+      "radius_m": 50,
+      "statuses": ["unknown", "unknown"],
+      "deltas_s": [null, null],
+      "confirmed_count": 0,
+      "data_quality": "partial",
+      "verdict": "fail",
+      "reason": "недостаточно данных GPS",
+      "event_count": 1
+    }
+  ],
+  "detour_stops": {
+    "actual_at": ["2026-11-28T08:00:00+00:00", "2026-11-28T08:01:10+00:00"],
+    "evidence_ids": [["start-previous", "entry"], ["follow-560", "follow-600"]]
+  },
+  "repeated_final_fix": {
+    "drop_observation_id": "follow-600",
+    "repeat_observation_id": "follow-560",
+    "statuses": ["visited", "unknown"],
+    "deltas_s": [0, null],
+    "confirmed_count": 1,
+    "data_quality": "partial",
+    "verdict": "fail",
+    "reason": "недостаточно данных GPS",
+    "event_count": 1
+  }
+}

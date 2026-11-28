@@ -14,6 +14,8 @@ from contracts.fixtures import JsonObject
 
 METHOD_REVISION = "stop-visits-2"
 DEFAULT_STOP_RADIUS_M = 50
+_DEFAULT_MIN_VISIT_POINTS = 2
+_DEFAULT_MATCH_RADIUS_M = 15
 
 
 @dataclass(frozen=True)
@@ -44,11 +46,26 @@ def analyze_stop_visits(
     request: JsonObject,
     *,
     stop_radius_m: float = DEFAULT_STOP_RADIUS_M,
-    min_visit_points: int = 2,
-    match_radius_m: float = 15,
+    min_visit_points: int = _DEFAULT_MIN_VISIT_POINTS,
+    match_radius_m: float = _DEFAULT_MATCH_RADIUS_M,
     gps_settings: JsonObject | None = None,
 ) -> JsonObject:
     """Return internal stop facts in TripPlan.stops order for the schedule stage."""
+    visits, _ = _analyze_stops_and_route(
+        request, stop_radius_m=stop_radius_m, min_visit_points=min_visit_points,
+        match_radius_m=match_radius_m, gps_settings=gps_settings,
+    )
+    return visits
+
+
+def _analyze_stops_and_route(
+    request: JsonObject,
+    *,
+    stop_radius_m: float,
+    min_visit_points: int = _DEFAULT_MIN_VISIT_POINTS,
+    match_radius_m: float = _DEFAULT_MATCH_RADIUS_M,
+    gps_settings: JsonObject | None = None,
+) -> tuple[JsonObject, JsonObject]:
     if isinstance(stop_radius_m, bool) or not isfinite(stop_radius_m) or stop_radius_m <= 0:
         raise ValueError("Expected stop_radius_m > 0")
     if type(min_visit_points) is not int or min_visit_points < 2:
@@ -128,7 +145,7 @@ def analyze_stop_visits(
             "gps_settings": route["settings"]["deviation_settings"]["gps_settings"],
         },
         "stops": facts,
-    }
+    }, route
 
 
 def _zone_passages(segments, center, radius):
