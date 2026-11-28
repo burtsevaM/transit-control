@@ -8,6 +8,13 @@ def measure_route(
     coordinates: list[list[int | float]], position: list[int | float]
 ) -> tuple[float, float]:
     """Return (distance_m, progress_m) for a valid WGS84 route and position."""
+    return measure_route_positions(coordinates, [position])[0]
+
+
+def measure_route_positions(
+    coordinates: list[list[int | float]], positions: list[list[int | float]]
+) -> list[tuple[float, float]]:
+    """Measure several positions using the same projected route."""
     origin_lon, origin_lat = coordinates[0]
     projection = Transformer.from_crs(
         "EPSG:4326",
@@ -17,8 +24,10 @@ def measure_route(
     longitudes, latitudes = zip(*coordinates, strict=True)
     eastings, northings = projection.transform(longitudes, latitudes, errcheck=True)
     line = LineString(zip(eastings, northings, strict=True))
-    point = Point(projection.transform(*position, errcheck=True))
-    return _measure_projected(line, point)
+    return [
+        _measure_projected(line, Point(projection.transform(*position, errcheck=True)))
+        for position in positions
+    ]
 
 
 def _measure_projected(line: LineString, point: Point) -> tuple[float, float]:
