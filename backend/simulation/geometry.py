@@ -32,6 +32,13 @@ def interpolate(start: Position, end: Position, fraction: float) -> Position:
     return [lon, lat + fraction * (end[1] - lat)]
 
 
+def project(position: Position, start: Position, end: Position, *, reference_lat: float | None = None) -> tuple[float, float]:
+    east, north = vector(start, end, reference_lat=reference_lat)
+    offset_east, offset_north = vector(start, position, reference_lat=reference_lat)
+    fraction = min(1, max(0, (east * offset_east + north * offset_north) / (east * east + north * north)))
+    return fraction, hypot(*vector(interpolate(start, end, fraction), position))
+
+
 def vertices(coordinates: list[Position]) -> list[Position]:
     return [point for index, point in enumerate(coordinates) if index == 0 or point != coordinates[index - 1]]
 
@@ -98,6 +105,10 @@ class Path:
                 cursor = max(cursor, start_distance + upper * length)
         return spans
 
+    def on_line(self, position: Position) -> bool:
+        return any(project(position, start, end, reference_lat=start[1])[1] <= TRACE_EPSILON_M
+                   for start, end in zip(self.points, self.points[1:]))
+
     def stops(self, stops: list[JsonObject]) -> list[float]:
         for side, stop, endpoint in (("first", stops[0], self.points[0]), ("last", stops[-1], self.points[-1])):
             if not hypot(*vector(endpoint, stop["position"])) <= STOP_SNAP_M:
@@ -108,12 +119,9 @@ class Path:
             position = stop["position"]
             matches = []
             for index, (start, end) in enumerate(zip(self.points, self.points[1:])):
-                east, north = vector(start, end)
-                stop_east, stop_north = vector(start, position)
-                fraction = min(1, max(0, (east * stop_east + north * stop_north) / (east * east + north * north)))
+                fraction, error = project(position, start, end)
                 start_distance, end_distance = self.distances[index:index + 2]
                 distance = end_distance if fraction == 1 else start_distance + fraction * (end_distance - start_distance)
-                error = hypot(*vector(interpolate(start, end, fraction), position))
                 if 0 < distance < self.length and error <= STOP_SNAP_M:
                     matches.append((error, distance))
             candidates.append(matches)

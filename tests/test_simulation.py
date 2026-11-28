@@ -149,6 +149,36 @@ class SimulationTest(unittest.TestCase):
         self.assertEqual([(row["kind"], row["start_at"]) for row in ground["executed_events"]],
                          [("breakdown", stamp(10)), ("route_deviation", stamp(30))])
 
+    def test_breakdown_on_the_plan_separates_adjacent_detours(self):
+        request = simulation_input()
+        config, plan = request["config"], request["plans"][0]
+        config["inputs"]["simulator"] = REVISION
+        a, b, d, north, south = [[x / METERS_PER_DEGREE, y / METERS_PER_DEGREE]
+                                 for x, y in [(0, 0), (30, 0), (400, 0), (15, 20), (100, -40)]]
+        request["cartography"]["roads"] = [
+            {"road_id": road, "from_node": start, "to_node": end, "coordinates": points}
+            for road, start, end, points in [("ab", "A", "B", [a, b]), ("bd", "B", "D", [b, d]),
+                                             ("north", "A", "B", [a, north, b]), ("south", "B", "D", [b, south, d])]
+        ]
+        plan.update(road_ids=["ab", "bd"], coordinates=[a, b, d])
+        plan["stops"][0]["position"] = a
+        plan["stops"][-1].update(position=d, arrival_at=stamp(20), departure_at=stamp(20))
+        detour = event("route_deviation", 0, 1, trip_id=plan["trip_id"], leg_index=0, road_ids=["north", "south"])
+
+        def deviations(start, end):
+            config["scenario"] = [detour, event("breakdown", start, end, trip_id=plan["trip_id"])]
+            ground = truth(simulate(request), plan["trip_id"])
+            return [row for row in ground["executed_events"] if row["kind"] == "route_deviation"]
+
+        off_plan = deviations(5, 25)
+        self.assertEqual(len(off_plan), 1)
+        self.assertEqual(off_plan[0]["start_at"], stamp(0))
+        self.assertGreater(datetime.fromisoformat(off_plan[0]["end_at"]), datetime.fromisoformat(stamp(25)))
+        on_plan = deviations(10, 30)
+        self.assertEqual(len(on_plan), 2)
+        self.assertEqual((on_plan[0]["start_at"], on_plan[0]["end_at"], on_plan[1]["start_at"]),
+                         (stamp(0), stamp(10), stamp(30)))
+
     def test_two_detours_record_separate_intervals_and_resampling_is_not_a_detour(self):
         request = simulation_input()
         config, plan = request["config"], request["plans"][0]

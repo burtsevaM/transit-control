@@ -102,15 +102,34 @@ def real_time(phases: list[Phase], elapsed: float, *, departing: bool = False) -
     return phases[-1].end
 
 
+def deviation_times(phases: list[Phase], planned: Path, distances: list[tuple[float, float]]) -> list[tuple[float, float]]:
+    motion = phases[0].motion
+    pauses = [(phase.start, phase.end) for phase in phases
+              if not phase.factor and planned.on_line(phase.fix(phase.start)[0])]
+    spans = []
+    for distance_start, distance_end in distances:
+        start = real_time(phases, motion.reaches(distance_start), departing=True)
+        end = real_time(phases, motion.reaches(distance_end))
+        # A pause on the planned line takes time without adding any distance.
+        for paused_at, resumed_at in pauses:
+            if resumed_at <= start:
+                continue
+            if end <= paused_at:
+                break
+            if start < paused_at:
+                spans.append((start, paused_at))
+            start = resumed_at
+        if start < end:
+            spans.append((start, end))
+    return spans
+
+
 def alternative(planned: Path, actual: Path, kind: str) -> list[tuple[float, float]]:
     if actual.nodes[0] != planned.nodes.get(0) or actual.nodes[actual.length] != planned.nodes.get(planned.length):
         raise ValueError("A route alternative must connect the same road nodes at adjacent stops")
     if kind == "shortcut" and planned.length - actual.length <= TRACE_EPSILON_M:
         raise ValueError("A shortcut must be shorter than the planned leg")
-    spans = actual.off_plan(planned)
-    if kind == "shortcut" and not spans:
-        return [(0, actual.length)]
-    return spans
+    return actual.off_plan(planned)
 
 
 def run_trip(
@@ -155,10 +174,11 @@ def run_trip(
         arrival = moving[-1].end
         vertices_at.update(real_time(moving, motion.reaches(distance)) for distance in actual.distances[1:-1])
         if divergent:
-            spans = [(real_time(moving, motion.reaches(start), departing=True), real_time(moving, motion.reaches(end)))
-                     for start, end in divergent]
+            spans = deviation_times(moving, planned, divergent)
             executed[change.index] = spans
             vertices_at.update(time for span in spans for time in span)
+        elif change and change.kind == "shortcut":
+            executed[change.index] = [(moving_from, arrival)]
 
     dwell = stops[-1][1] - stops[-1][0]
     phases.append(Phase(arrival, arrival + dwell, motion, motion.duration, 0))
