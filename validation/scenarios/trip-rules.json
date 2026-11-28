@@ -1,0 +1,37 @@
+{
+  "input": "stop-visits-forward.json",
+  "stop_radius_m": 50,
+  "cases": [
+    {
+      "id": "normal-trip",
+      "omit": [],
+      "delay_after_center_s": 0,
+      "expected": {
+        "center_evidence_ids": ["gps-2", "gps-3", "gps-4"],
+        "center_status": "visited", "center_schedule_status": "on_time",
+        "data_quality": "sufficient", "verdict": "pass", "unknown_gaps": 0
+      }
+    },
+    {
+      "id": "pass-through-two-fixes",
+      "omit": ["gps-3"],
+      "delay_after_center_s": 0,
+      "expected": {
+        "center_evidence_ids": ["gps-2", "gps-4"],
+        "center_status": "visited", "center_schedule_status": "on_time",
+        "data_quality": "sufficient", "verdict": "pass", "unknown_gaps": 0
+      }
+    },
+    {
+      "id": "gps-loss-at-required-stop",
+      "omit": ["gps-2", "gps-3", "gps-4"],
+      "delay_after_center_s": 40,
+      "expected": {
+        "center_evidence_ids": [],
+        "center_status": "unknown", "center_schedule_status": "unknown",
+        "data_quality": "partial", "verdict": "fail", "unknown_gaps": 1,
+        "reason": "Остановка 2 (center) — недостаточно данных GPS для подтверждения посещения."
+      }
+    }
+  ]
+}
