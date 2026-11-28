@@ -1,0 +1,53 @@
+{
+  "revision": "qa-sim-v2-1",
+  "request": {
+    "cartography": {
+      "city_id": "qa-straight", "revision": "qa-straight-1", "source": "QA synthetic three-stop line",
+      "roads": [
+        {"road_id": "ab", "from_node": "A", "to_node": "B", "coordinates": [[73.4,61.25],[73.408,61.25]]},
+        {"road_id": "bc", "from_node": "B", "to_node": "C", "coordinates": [[73.408,61.25],[73.416,61.25]]}
+      ],
+      "buildings": []
+    },
+    "plans": [{
+      "trip_id": "qa-v2", "route_id": "qa-line", "city_id": "qa-straight", "revision": "qa-straight-plan-1",
+      "road_ids": ["ab","bc"], "coordinates": [[73.4,61.25],[73.408,61.25],[73.416,61.25]],
+      "stops": [
+        {"stop_id":"A","name":"A","position":[73.4,61.25],"arrival_at":"2026-11-28T08:00:00Z","departure_at":"2026-11-28T08:01:00Z"},
+        {"stop_id":"B","name":"B","position":[73.408,61.25],"arrival_at":"2026-11-28T08:02:00Z","departure_at":"2026-11-28T08:02:30Z"},
+        {"stop_id":"C","name":"C","position":[73.416,61.25],"arrival_at":"2026-11-28T08:03:30Z","departure_at":"2026-11-28T08:04:00Z"}
+      ]
+    }],
+    "config": {
+      "seed":42,"vehicle_count":1,"model_start_at":"2026-11-28T08:00:00Z","sample_interval_s":5,
+      "inputs":{"cartography":"qa-straight-1","trip_plan":"qa-straight-plan-1","simulator":"sim-engine-2","analyzer":"route-progress-1","assessment_rules":"baseline-all-stops-1"},
+      "scenario":[]
+    }
+  },
+  "cases": [
+    {
+      "id":"gps-drift",
+      "effects":[{"kind":"gps_drift","vehicle_id":"bus-01","start_at":"2026-11-28T08:01:00Z","end_at":"2026-11-28T08:02:00Z","parameters":{"trip_id":"qa-v2","sigma_m":5,"tau_s":30,"reported_accuracy_m":20}}],
+      "expected":{"repeatable":true,"physical_trajectory_unchanged":true,"gps_positions_changed":true,"reported_accuracy_separate":true,"false_events":0}
+    },
+    {
+      "id":"outage-buffer-repeat", "sample_interval_s":10,
+      "effects":[
+        {"kind":"delivery_outage","vehicle_id":"bus-01","start_at":"2026-11-28T08:00:20Z","end_at":"2026-11-28T08:01:00Z","parameters":{"trip_id":"qa-v2","flush_step_s":1}},
+        {"kind":"delivery_repeat","vehicle_id":"bus-01","start_at":"2026-11-28T08:00:30Z","end_at":"2026-11-28T08:00:31Z","parameters":{"trip_id":"qa-v2","seconds":2}}
+      ],
+      "expected":{"physical_trajectory_unchanged":true,"missing_observations":[],"raw_observations_preserved":true,"original_fifo":true,"early_packets":0,"extra_deliveries":1,"same_analysis":true,
+        "flush_seconds":[[20,60],[30,61],[40,62],[50,63],[60,64]]}
+    },
+    {
+      "id":"adaptive-sampling",
+      "effects":[{"kind":"telemetry_profile","vehicle_id":"bus-01","start_at":"2026-11-28T08:00:00Z","end_at":"2026-11-28T08:10:00Z","parameters":{"moving_interval_s":5,"stopped_interval_s":30,"default_accuracy_m":5}}],
+      "expected":{"same_positions_at_sampled_times":true,"prefix_seconds":[0,30,60,65,70,75,80,85],"unique_measurements":true,"false_events":0}
+    },
+    {
+      "id":"stop-pass-through",
+      "effects":[{"kind":"stop_pass_through","vehicle_id":"bus-01","start_at":"2026-11-28T08:00:00Z","end_at":"2026-11-28T08:10:00Z","parameters":{"trip_id":"qa-v2","stop_index":1}}],
+      "expected":{"enough_nearby_measurements":true,"all_nearby_fixes_moving":true,"middle_stop_status":"visited","middle_schedule_status":"on_time","false_events":0,"verdict":"pass"}
+    }
+  ]
+}
