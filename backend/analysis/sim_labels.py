@@ -138,14 +138,18 @@ def label_trip(
             "observations": rows, "gaps": quality["gaps"], "events": coverage}
 
 
-def checked_file(root: Path, entry: JsonObject) -> JsonObject:
+def checked_bytes(root: Path, entry: JsonObject) -> bytes:
     path = (root / entry["path"]).resolve()
     if not path.is_relative_to(root):
         raise ValueError(f"Corpus path outside its root: {entry['path']}")
     data = path.read_bytes()
     if sha256(data).hexdigest() != entry["sha256"]:
         raise ValueError(f"Corpus checksum mismatch: {entry['path']}")
-    return json.loads(data)
+    return data
+
+
+def checked_file(root: Path, entry: JsonObject) -> JsonObject:
+    return json.loads(checked_bytes(root, entry))
 
 
 def build_labels(corpus_path: Path, split_path: Path, output: Path) -> JsonObject:
