@@ -23,14 +23,19 @@ def cartography(source: Path, city: str, revision: str, edges: list[str]) -> dic
             raise ValueError(f"Way {way_id} is unavailable to buses")
         implied = "yes" if tags.get("junction") == "roundabout" or tags.get("highway") == "motorway" else "no"
         oneway = tags.get("oneway:bus", tags.get("oneway", implied))
-        first, last = refs.index(start), refs.index(end)
-        if first == last or oneway not in {"yes", "1", "true", "no", "0", "false", "-1"}:
+        if start == end or oneway not in {"yes", "1", "true", "no", "0", "false", "-1"}:
             raise ValueError(f"Invalid nodes or unsupported oneway value for {edge}")
-        if (first > last and oneway in {"yes", "1", "true"}) or (first < last and oneway == "-1"):
-            raise ValueError(f"Wrong direction on OSM way {way_id}")
-        section = refs[min(first, last):max(first, last) + 1]
-        if first > last:
-            section.reverse()
+        if oneway == "-1":
+            refs.reverse()
+        first, last = refs.index(start), refs.index(end)
+        if first > last and oneway in {"yes", "1", "true", "-1"}:
+            if refs[0] != refs[-1]:
+                raise ValueError(f"Wrong direction on OSM way {way_id}")
+            section = refs[first:-1] + refs[:last + 1]
+        else:
+            section = refs[min(first, last):max(first, last) + 1]
+            if first > last:
+                section.reverse()
         roads.append({"road_id": f"osm:{edge}", "from_node": start, "to_node": end,
                       "coordinates": [nodes[node] for node in section]})
     return {"city_id": city, "revision": revision, "source": ATTRIBUTION, "roads": roads, "buildings": []}

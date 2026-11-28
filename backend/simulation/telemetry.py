@@ -29,7 +29,7 @@ def record(effects: Effects, event: Event, measured_at: float) -> None:
 
 
 def measure(
-    samples: Iterable[tuple[int, float, Fix]], events: list[Event], effects: Effects,
+    samples: Iterable[tuple[int, float, Fix]], events: list[Event], effects: Effects, applied_outliers: set[int],
     seed: int, vehicle: str, trip: str, stamp: Callable[[float], str],
 ) -> list[tuple[float, JsonObject]]:
     rng = Random(f"{seed}:{trip}")
@@ -54,8 +54,10 @@ def measure(
             elif event.kind == "gps_spoof":
                 position = parameters["position"]
             else:
-                if event.kind == "gps_outlier" and event.index in effects:
-                    continue
+                if event.kind == "gps_outlier":
+                    if event.index in applied_outliers:
+                        continue
+                    applied_outliers.add(event.index)
                 position = offset(position, parameters["east_m"], parameters["north_m"])
             record(effects, event, measured_at)
         observations.append((measured_at, {

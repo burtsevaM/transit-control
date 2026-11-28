@@ -5,19 +5,18 @@ from contracts.fixtures import JsonObject
 
 METERS_PER_DEGREE = 111_195
 STOP_SNAP_M = 15
+TRACE_EPSILON_M = 0.001
 Position = list[float]
 
 
-def vector(start: Position, end: Position) -> tuple[float, float]:
+def vector(start: Position, end: Position, *, reference_lat: float | None = None) -> tuple[float, float]:
     lon, lat = start
     end_lon, end_lat = end
     delta_lon = end_lon - lon
     if abs(delta_lon) > 180:
         delta_lon = (delta_lon + 180) % 360 - 180
-    return (
-        delta_lon * METERS_PER_DEGREE * cos(radians((lat + end_lat) / 2)),
-        (end_lat - lat) * METERS_PER_DEGREE,
-    )
+    latitude = (lat + end_lat) / 2 if reference_lat is None else reference_lat
+    return delta_lon * METERS_PER_DEGREE * cos(radians(latitude)), (end_lat - lat) * METERS_PER_DEGREE
 
 
 def interpolate(start: Position, end: Position, fraction: float) -> Position:
@@ -65,14 +64,49 @@ class Path:
                  if distance in self.nodes}
         return Path([self.at(start)[0], *middle, self.at(end)[0]], nodes)
 
+    def off_plan(self, planned: "Path") -> list[tuple[float, float]]:
+        """Return distances travelled outside the planned line, across any vertex subdivision."""
+        reference = list(zip(planned.points, planned.points[1:]))
+        spans = []
+        for index, (start, end) in enumerate(zip(self.points, self.points[1:])):
+            east, north = vector(start, end, reference_lat=start[1])
+            squared = east * east + north * north
+            cross_limit = TRACE_EPSILON_M * hypot(east, north)
+            on_plan = []
+            for left, right in reference:
+                first_east, first_north = vector(start, left, reference_lat=start[1])
+                last_east, last_north = vector(start, right, reference_lat=start[1])
+                if (abs(east * first_north - north * first_east) > cross_limit
+                        or abs(east * last_north - north * last_east) > cross_limit):
+                    continue
+                first = (east * first_east + north * first_north) / squared
+                last = (east * last_east + north * last_north) / squared
+                lower, upper = max(0, min(first, last)), min(1, max(first, last))
+                if lower < upper:
+                    on_plan.append((lower, upper))
+
+            start_distance, end_distance = self.distances[index:index + 2]
+            length = end_distance - start_distance
+            cursor = start_distance
+            for lower, upper in [*sorted(on_plan), (1, 1)]:
+                gap_end = start_distance + lower * length
+                if gap_end - cursor > TRACE_EPSILON_M:
+                    if spans and cursor - spans[-1][1] <= TRACE_EPSILON_M:
+                        spans[-1] = spans[-1][0], gap_end
+                    else:
+                        spans.append((cursor, gap_end))
+                cursor = max(cursor, start_distance + upper * length)
+        return spans
+
     def stops(self, stops: list[JsonObject]) -> list[float]:
-        distances = [0.0]
         for side, stop, endpoint in (("first", stops[0], self.points[0]), ("last", stops[-1], self.points[-1])):
             if not hypot(*vector(endpoint, stop["position"])) <= STOP_SNAP_M:
                 raise ValueError(f"Stop {stop['stop_id']} must be near the {side} route vertex")
-        for stop in stops[1:-1]:
+        intermediate = stops[1:-1]
+        candidates = []
+        for stop in intermediate:
             position = stop["position"]
-            candidates = []
+            matches = []
             for index, (start, end) in enumerate(zip(self.points, self.points[1:])):
                 east, north = vector(start, end)
                 stop_east, stop_north = vector(start, position)
@@ -80,11 +114,21 @@ class Path:
                 start_distance, end_distance = self.distances[index:index + 2]
                 distance = end_distance if fraction == 1 else start_distance + fraction * (end_distance - start_distance)
                 error = hypot(*vector(interpolate(start, end, fraction), position))
-                if distances[-1] < distance < self.length and error <= STOP_SNAP_M:
-                    candidates.append((error, distance))
-            if not candidates:
+                if 0 < distance < self.length and error <= STOP_SNAP_M:
+                    matches.append((error, distance))
+            candidates.append(matches)
+
+        # Reserve an attainable later visit before taking the nearest projection.
+        limits = [self.length]
+        for stop, matches in reversed(list(zip(intermediate, candidates))):
+            latest = max((distance for _, distance in matches if distance < limits[-1]), default=None)
+            if latest is None:
                 raise ValueError(f"Stop {stop['stop_id']} is off the route or out of order")
-            distances.append(min(candidates)[1])
+            limits.append(latest)
+        distances = [0.0]
+        for matches, limit in zip(candidates, reversed(limits[1:])):
+            _, distance = min((error, distance) for error, distance in matches if distances[-1] < distance <= limit)
+            distances.append(distance)
         return [*distances, self.length]
 
 

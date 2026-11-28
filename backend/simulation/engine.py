@@ -6,7 +6,7 @@ from math import inf, sqrt
 
 from contracts.fixtures import JsonObject
 
-from .geometry import Path, road_index, road_path, vertices
+from .geometry import TRACE_EPSILON_M, Path, road_index, road_path, vertices
 from .scenario import MOTION_KINDS, ROUTE_KINDS, Event, number, read_events
 from .telemetry import Fix, deliver, measure
 
@@ -100,22 +100,15 @@ def real_time(phases: list[Phase], elapsed: float) -> float:
     return phases[-1].end
 
 
-def alternative(planned: Path, actual: Path, kind: str) -> tuple[float, float]:
-    if (actual.nodes[0] != planned.nodes.get(0) or actual.nodes[actual.length] != planned.nodes.get(planned.length)
-            or actual.points == planned.points):
+def alternative(planned: Path, actual: Path, kind: str) -> list[tuple[float, float]]:
+    if actual.nodes[0] != planned.nodes.get(0) or actual.nodes[actual.length] != planned.nodes.get(planned.length):
         raise ValueError("A route alternative must connect the same road nodes at adjacent stops")
-    if kind == "shortcut" and actual.length >= planned.length:
+    if kind == "shortcut" and planned.length - actual.length <= TRACE_EPSILON_M:
         raise ValueError("A shortcut must be shorter than the planned leg")
-    first, last = 0, len(actual.points) - 1
-    for candidate, reference in zip(actual.points[1:], planned.points[1:]):
-        if candidate != reference:
-            break
-        first += 1
-    for candidate, reference in zip(reversed(actual.points[:-1]), reversed(planned.points[:-1])):
-        if candidate != reference or last == first + 1:
-            break
-        last -= 1
-    return actual.distances[first], actual.distances[last]
+    spans = actual.off_plan(planned)
+    if kind == "shortcut" and not spans:
+        return [(0, actual.length)]
+    return spans
 
 
 def run_trip(
@@ -140,13 +133,18 @@ def run_trip(
     if offset and arrival != max(ready, planned_start):
         executed[offset.index] = [(arrival, arrival)]
     disturbances = [event for event in events if event.kind in MOTION_KINDS]
+    breakdowns = sorted((event for event in disturbances if event.kind == "breakdown"), key=lambda event: event.start)
     phases = []
     vertices_at = set()
     for index, planned in enumerate(legs):
         planned_arrival, planned_departure = stops[index]
         departure = arrival + (planned_departure - planned_arrival)
+        moving_from = departure
+        for breakdown in breakdowns:
+            if breakdown.active(moving_from):
+                moving_from = breakdown.end
         change = next((event for event in events if event.index in alternatives
-                       and event.parameters["leg_index"] == index and event.active(departure)), None)
+                       and event.parameters["leg_index"] == index and event.active(moving_from)), None)
         actual, divergent = alternatives[change.index] if change else (planned, None)
         motion = Motion.for_leg(actual, planned, stops[index + 1][0] - planned_departure)
         phases.append(Phase(arrival, departure, motion, 0, 0))
@@ -155,8 +153,10 @@ def run_trip(
         arrival = moving[-1].end
         vertices_at.update(real_time(moving, motion.reaches(distance)) for distance in actual.distances[1:-1])
         if divergent:
-            start, end = divergent
-            executed[change.index] = [(real_time(moving, motion.reaches(start)), real_time(moving, motion.reaches(end)))]
+            spans = [(real_time(moving, motion.reaches(start)), real_time(moving, motion.reaches(end)))
+                     for start, end in divergent]
+            executed[change.index] = spans
+            vertices_at.update(time for span in spans for time in span)
 
     dwell = stops[-1][1] - stops[-1][0]
     phases.append(Phase(arrival, arrival + dwell, motion, motion.duration, 0))
@@ -172,6 +172,8 @@ def run(request: JsonObject) -> JsonObject:
         raise ValueError("sample_interval_s must be at least one microsecond after rounding")
     epoch = datetime.fromisoformat(config["model_start_at"].upper()).astimezone(UTC)
     vehicle_count, seed = int(config["vehicle_count"]), int(config["seed"])
+    if vehicle_count > len(request["plans"]):
+        raise ValueError("The simulation requires at least one plan per vehicle")
 
     def seconds(time: str) -> float:
         return (datetime.fromisoformat(time.upper()) - epoch).total_seconds()
@@ -204,6 +206,7 @@ def run(request: JsonObject) -> JsonObject:
         trips.sort(key=lambda trip: trip[2][0][0])
         ready, next_tick = 0.0, 0
         previous = None
+        applied_outliers: set[int] = set()
         for plan, path, stops in trips:
             trip = plan["trip_id"]
             if previous:
@@ -233,7 +236,7 @@ def run(request: JsonObject) -> JsonObject:
             }
             effects = {}
             samples = ((tick, at, fix(at)) for tick, at in ticks)
-            observations = measure(samples, events, effects, seed, vehicle, trip, stamp)
+            observations = measure(samples, events, effects, applied_outliers, seed, vehicle, trip, stamp)
             packets.extend(deliver(observations, events, effects, stamp))
             executed.update({index: [interval] for index, interval in effects.items()})
             actual_events = sorted((start, end, event.index, event) for event in events

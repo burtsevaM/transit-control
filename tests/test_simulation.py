@@ -8,6 +8,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from backend.simulation import simulate
+from backend.simulation.engine import REVISION
 from contracts.fixtures import analysis_input, simulation_input
 from data.simulation.osm_roads import cartography
 from tests.test_foundation import ROOT, check_schema
@@ -113,6 +114,43 @@ class SimulationTest(unittest.TestCase):
         missed = detour | {"start_at": stamp(20), "end_at": stamp(25)}
         self.assertEqual(self.calculate(missed), normal)
 
+    def test_detour_window_uses_departure_after_overlapping_breakdowns(self):
+        detour = self.request["config"]["scenario"][0]
+        breakdowns = [event("breakdown", 10, 50), event("breakdown", 45, 60)]
+        self.assertEqual(self.calculate(detour, *breakdowns), self.calculate(*breakdowns))
+        available = detour | {"start_at": stamp(55), "end_at": stamp(80)}
+        events = truth(self.calculate(available, *breakdowns))["executed_events"]
+        realized = next(row for row in events if row["kind"] == "route_deviation")
+        self.assertEqual(realized["start_at"], stamp(60))
+
+    def test_two_detours_record_separate_intervals_and_resampling_is_not_a_detour(self):
+        request = simulation_input()
+        config, plan = request["config"], request["plans"][0]
+        config["inputs"]["simulator"] = REVISION
+        config["scenario"] = []
+        original = simulate(request)
+        roads = request["cartography"]["roads"]
+        for road in (roads[0], roads[2]):
+            start, end = road["coordinates"]
+            midpoint = [(start[0] + end[0]) / 2, start[1] + 0.001]
+            roads.append(road | {"road_id": f"alt-{road['road_id']}", "coordinates": [start, midpoint, end]})
+
+        detour = event("route_deviation", 0, 10, trip_id=plan["trip_id"], leg_index=0,
+                       road_ids=["alt-main-west", "main-center", "alt-main-east"])
+        config["scenario"] = [detour]
+        result = truth(simulate(request), plan["trip_id"])
+        first_detour, second_detour = result["executed_events"]
+        at = {tuple(row["position"]): row["model_at"] for row in result["positions"]}
+        self.assertEqual(first_detour["end_at"], at[tuple(roads[0]["coordinates"][-1])])
+        self.assertEqual(second_detour["start_at"], at[tuple(roads[2]["coordinates"][0])])
+        self.assertLess(datetime.fromisoformat(first_detour["end_at"]), datetime.fromisoformat(second_detour["start_at"]))
+
+        roads[-2]["coordinates"][1][1] = roads[0]["coordinates"][0][1]
+        detour["parameters"]["road_ids"][-1] = "main-east"
+        result = simulate(request)
+        self.assertEqual(result["deliveries"], original["deliveries"])
+        self.assertEqual(truth(result, plan["trip_id"])["executed_events"], [])
+
     def test_shortcut_uses_a_shorter_connected_path(self):
         longer = self.request["config"]["scenario"][0]["parameters"]["road_ids"]
         direct = self.plan["road_ids"][:-1]
@@ -175,6 +213,17 @@ class SimulationTest(unittest.TestCase):
         for result in (noisy, different_seed, delivered):
             self.assertEqual(truth(result)["positions"], truth(baseline)["positions"])
 
+    def test_one_outlier_stays_one_across_trips(self):
+        planned = self.calculate()
+        anomaly = event("gps_outlier", 150, 260, east_m=100, north_m=0)
+        del anomaly["parameters"]["trip_id"]
+        changed = self.calculate(anomaly)
+        original = {row["observation"]["observation_id"]: row["observation"] for row in planned["deliveries"]}
+        differences = [row["observation"] for row in changed["deliveries"]
+                       if row["observation"] != original[row["observation"]["observation_id"]]]
+        self.assertEqual([(row["trip_id"], row["measured_at"]) for row in differences], [(FIRST, stamp(150))])
+        self.assertEqual(truth(changed, "surgut-03")["executed_events"], [])
+
     def test_timing_boundaries_and_delayed_trips_share_one_bus_without_overlap(self):
         for shift in (-301, -300, -299, 899, 900, 901):
             with self.subTest(shift=shift):
@@ -187,6 +236,10 @@ class SimulationTest(unittest.TestCase):
                 self.assertEqual(first["positions"][0]["model_at"], stamp(shift))
                 keys = [(row["observation"]["vehicle_id"], row["observation"]["measured_at"]) for row in result["deliveries"]]
                 self.assertEqual(len(keys), len(set(keys)))
+
+    def test_requested_number_of_vehicles_requires_enough_plans(self):
+        with self.assertRaisesRegex(ValueError, "one plan per vehicle"):
+            self.calculate(vehicle_count=4)
 
     def test_directed_paths_and_stop_order(self):
         detour = self.request["config"]["scenario"][0]
@@ -217,10 +270,27 @@ class SimulationTest(unittest.TestCase):
                                "departure_at": stamp(second)} for second in (30, 70)]
         plan["stops"][-1].update(arrival_at=stamp(140), departure_at=stamp(145))
         request["config"]["scenario"] = []
-        request["config"]["inputs"]["simulator"] = "sim-engine-1"
+        request["config"]["inputs"]["simulator"] = REVISION
         points = {point["model_at"]: point["position"] for point in truth(simulate(request), "trip-01")["positions"]}
         self.assertEqual([points[stamp(second)] for second in (0, 30, 70)], [a, b, b])
         self.assertIn(a, [point for at, point in points.items() if stamp(30) < at < stamp(70)])
+
+    def test_stop_snapping_respects_the_full_sequence_on_a_folded_route(self):
+        request = simulation_input()
+        config, plan = request["config"], request["plans"][0]
+        config["inputs"]["simulator"] = REVISION
+        config["scenario"] = []
+        line = [[0, 0], [0.003, 0], [0.003, 0.0002], [0, 0.0002]]
+        request["cartography"]["roads"] = [{"road_id": "loop", "from_node": "A", "to_node": "B", "coordinates": line}]
+        plan.update(road_ids=["loop"], coordinates=line)
+        plan["stops"] = [
+            {"stop_id": name, "name": name, "position": point, "arrival_at": stamp(at), "departure_at": stamp(at + 1)}
+            for name, point, at in [("start", line[0], 0), ("S1", [0.001, 0.00012], 40), ("S2", [0.002, 0], 80),
+                                    ("end", line[-1], 150)]
+        ]
+        positions = {point["model_at"]: point["position"] for point in truth(simulate(request), plan["trip_id"])["positions"]}
+        self.assertEqual(positions[stamp(40)], [0.001, 0])
+        self.assertEqual(positions[stamp(80)], [0.002, 0])
 
     def test_osm_import_checks_way_direction(self):
         with TemporaryDirectory() as directory:
@@ -233,3 +303,15 @@ class SimulationTest(unittest.TestCase):
             self.assertEqual(city["roads"][0]["coordinates"], [[73.41, 61.25], [73.4, 61.25]])
             with self.assertRaisesRegex(ValueError, "Wrong direction"):
                 cartography(source, "test", "roads-1", ["3:1:2"])
+
+    def test_osm_import_respects_the_direction_of_a_roundabout_across_the_end_node(self):
+        with TemporaryDirectory() as directory:
+            source = Path(directory) / "roundabout.osm"
+            source.write_text(
+                '<osm><node id="1" lon="0" lat="0"/><node id="2" lon="0.001" lat="0"/>'
+                '<node id="3" lon="0.001" lat="0.001"/><way id="7">'
+                '<nd ref="1"/><nd ref="2"/><nd ref="3"/><nd ref="1"/>'
+                '<tag k="highway" v="residential"/><tag k="junction" v="roundabout"/></way></osm>', encoding="utf-8",
+            )
+            city = cartography(source, "test", "roads-1", ["7:3:2"])
+            self.assertEqual(city["roads"][0]["coordinates"], [[0.001, 0.001], [0, 0], [0.001, 0]])
