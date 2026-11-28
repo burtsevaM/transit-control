@@ -93,6 +93,7 @@
     "osm:259158242:1674355581:2645141435",
     "osm:490522366:2645141435:654043012"
   ],
-  "route_10_length_m": 12237.66,
-  "route_2_length_m": 6402.09
+  "length_reference": "WGS84",
+  "route_10_length_m": 12274.77,
+  "route_2_length_m": 6423.27
 }

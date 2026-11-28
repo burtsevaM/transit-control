@@ -492,8 +492,9 @@ def build_surgut_demo(pbf_path: Path) -> tuple[dict, dict]:
         "bypass_gazprom_leg11_12_road_ids": [f"osm:{w}:{u}:{v}" for w, u, v in BYPASS_GAZPROM_EDGES],
         "detour_leg10_road_ids": [f"osm:{w}:{u}:{v}" for w, u, v in detour10_edges],
         "detour_loop_camera_road_ids": [f"osm:{w}:{u}:{v}" for w, u, v in detour2_edges],
-        "route_10_length_m": round(p10.length, 2),
-        "route_2_length_m": round(p2.length, 2),
+        "length_reference": "WGS84",
+        "route_10_length_m": round(SimPath(p10.points, geodesic=True).length, 2),
+        "route_2_length_m": round(SimPath(p2.points, geodesic=True).length, 2),
     }
     return request, meta
 
