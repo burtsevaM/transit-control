@@ -1,0 +1,34 @@
+{
+  "input": "data/simulation/surgut-input.json",
+  "trip_id": "surgut-01",
+  "window": {
+    "vehicle_id": "bus-01",
+    "start_at": "2026-11-28T08:00:20Z",
+    "end_at": "2026-11-28T08:01:00Z"
+  },
+  "cases": [
+    {
+      "kind": "gps_noise",
+      "parameters": {"sigma_m": 5},
+      "expected": {"moving": true, "same_trajectory": true, "fixes": 4, "moving_fixes": 4, "shifted_fixes": 4, "unknown_gaps": 0}
+    },
+    {
+      "kind": "gps_outlier",
+      "parameters": {"east_m": 0, "north_m": 450},
+      "expected": {"moving": true, "same_trajectory": true, "fixes": 4, "moving_fixes": 4, "shifted_fixes": 1, "unknown_gaps": 0, "excluded": ["isolated_jump"]}
+    },
+    {
+      "kind": "gps_bias",
+      "parameters": {"east_m": 220, "north_m": 0},
+      "expected": {"moving": true, "same_trajectory": true, "fixes": 4, "moving_fixes": 4, "shifted_fixes": 4, "unknown_gaps": 0, "uncertain": ["accuracy_unreported"]}
+    },
+    {
+      "kind": "gps_loss",
+      "expected": {"moving": true, "same_trajectory": true, "fixes": 0, "moving_fixes": 0, "shifted_fixes": 0, "unknown_gaps": 1}
+    },
+    {
+      "kind": "breakdown",
+      "expected": {"moving": false, "same_trajectory": false, "fixes": 4, "moving_fixes": 0, "unknown_gaps": 0}
+    }
+  ]
+}
