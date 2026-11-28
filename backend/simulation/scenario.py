@@ -10,7 +10,7 @@ GPS_KINDS = {"gps_noise", "gps_outlier", "gps_bias", "gps_spoof", "gps_loss"}
 DELIVERY_KINDS = {"delivery_delay", "delivery_repeat", "delivery_loss"}
 CONFIG_KINDS = {"stop_placement"}
 V1_KINDS = ROUTE_KINDS | MOTION_KINDS | GPS_KINDS | DELIVERY_KINDS | {"departure_offset"}
-KINDS = V1_KINDS | CONFIG_KINDS
+V2_KINDS = V1_KINDS | CONFIG_KINDS | {"stop_pass_through"}
 
 
 @dataclass(frozen=True)
@@ -67,7 +67,7 @@ def read_events(
     *,
     allow_v2: bool = False,
 ) -> dict[str, list[Event]]:
-    allowed_kinds = KINDS if allow_v2 else V1_KINDS
+    allowed_kinds = V2_KINDS if allow_v2 else V1_KINDS
     events = {vehicle: [] for vehicle in vehicles}
     if allow_v2:
         events["*"] = []
@@ -80,7 +80,7 @@ def read_events(
         if vehicle == "*" and kind not in CONFIG_KINDS:
             raise ValueError(f"scenario[{index}] wildcard vehicle_id='*' is not allowed for {kind}")
         trip = parameters.get("trip_id")
-        if ("trip_id" in parameters or kind in ROUTE_KINDS | {"departure_offset"}) and kind != "stop_placement":
+        if ("trip_id" in parameters or kind in ROUTE_KINDS | {"departure_offset", "stop_pass_through"}) and kind != "stop_placement":
             if not isinstance(trip, str) or assignment.get(trip) != vehicle:
                 raise ValueError(f"scenario[{index}] requires a trip_id assigned to {vehicle}")
         if kind in ROUTE_KINDS:
@@ -88,6 +88,16 @@ def read_events(
             if (not isinstance(road_ids, list) or not road_ids
                     or not all(isinstance(road, str) for road in road_ids) or type(leg) is not int or leg < 0):
                 raise ValueError(f"scenario[{index}] requires road_ids and a zero-based leg_index")
+            if "end_leg_index" in parameters:
+                if not allow_v2:
+                    raise ValueError(f"scenario[{index}] end_leg_index requires sim-engine-2")
+                end_leg = parameters["end_leg_index"]
+                if type(end_leg) is not int or end_leg < leg:
+                    raise ValueError(f"scenario[{index}] end_leg_index must be an integer >= leg_index")
+        elif kind == "stop_pass_through":
+            stop_idx = parameters.get("stop_index")
+            if type(stop_idx) is not int or stop_idx < 1:
+                raise ValueError(f"scenario[{index}] stop_pass_through requires integer stop_index >= 1")
         elif kind == "traffic":
             if not 0 < number(parameters, "speed_factor", 0, 1) < 1:
                 raise ValueError("Traffic speed_factor must be between 0 and 1")

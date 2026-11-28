@@ -167,7 +167,7 @@ def alternative(
             nodes[0] = planned.nodes[0]
         if planned.length in planned.nodes:
             nodes[len(pts) - 1] = planned.nodes[planned.length]
-        actual = Path(pts, nodes, spans)
+        actual = Path(pts, nodes, spans, geodesic=planned.geodesic)
     if kind == "shortcut" and planned.length - actual.length <= TRACE_EPSILON_M:
         raise ValueError("A shortcut must be shorter than the planned leg")
     return actual, actual.off_plan(planned)
@@ -210,10 +210,21 @@ def run_trip(
     for event in events:
         if event.kind in ROUTE_KINDS:
             index = event.parameters["leg_index"]
-            if index >= len(legs):
+            end_leg = event.parameters.get("end_leg_index", index)
+            if end_leg >= len(legs):
                 raise ValueError(f"Invalid leg_index for trip {plan['trip_id']}")
-            actual_raw = road_path(roads, event.parameters["road_ids"])
-            alternatives[event.index] = alternative(legs[index], actual_raw, event.kind, allow_mid_leg=is_v2)
+            planned_span = legs[index] if end_leg == index else path.between(stop_distances[index], stop_distances[end_leg + 1])
+            actual_raw = road_path(roads, event.parameters["road_ids"], geodesic=is_v2)
+            actual, divergent = alternative(planned_span, actual_raw, event.kind, allow_mid_leg=is_v2)
+            alternatives[event.index] = planned_span, actual, divergent, end_leg
+
+    pass_throughs: dict[int, Event] = {}
+    for event in events:
+        if event.kind == "stop_pass_through":
+            stop_idx = event.parameters["stop_index"]
+            if not (1 <= stop_idx <= len(plan["stops"]) - 2):
+                raise ValueError(f"stop_pass_through stop_index={stop_idx} must be an intermediate stop for trip {plan['trip_id']}")
+            pass_throughs[stop_idx] = event
 
     planned_start = stops[0][0]
     offset = next((event for event in events if event.kind == "departure_offset" and event.active(planned_start)), None)
@@ -225,7 +236,8 @@ def run_trip(
     breakdowns = sorted((event for event in disturbances if event.kind == "breakdown"), key=lambda event: event.start)
     phases = []
     vertices_at = set()
-    for index, planned in enumerate(legs):
+    index = 0
+    while index < len(legs):
         planned_arrival, planned_departure = stops[index]
         departure = arrival + (planned_departure - planned_arrival)
         moving_from = departure
@@ -234,19 +246,35 @@ def run_trip(
                 moving_from = breakdown.end
         change = next((event for event in events if event.index in alternatives
                        and event.parameters["leg_index"] == index and event.active(moving_from)), None)
-        actual, divergent = alternatives[change.index] if change else (planned, None)
-        motion = Motion.for_leg(actual, planned, stops[index + 1][0] - planned_departure)
+        if change:
+            planned, actual, divergent, end_leg = alternatives[change.index]
+            end_stop = end_leg + 1
+            passed_stops = []
+        else:
+            end_stop = index + 1
+            passed_stops = []
+            while end_stop in pass_throughs and pass_throughs[end_stop].active(stops[end_stop][0]):
+                passed_stops.append((end_stop, pass_throughs[end_stop]))
+                end_stop += 1
+            planned = legs[index] if end_stop == index + 1 else path.between(stop_distances[index], stop_distances[end_stop])
+            actual, divergent = planned, None
+        motion = Motion.for_leg(actual, planned, stops[end_stop][0] - planned_departure)
         phases.append(Phase(arrival, departure, motion, 0, 0))
         moving = drive(departure, motion, disturbances, executed)
         phases.extend(moving)
         arrival = moving[-1].end
         vertices_at.update(real_time(moving, motion.reaches(distance)) for distance in actual.distances[1:-1])
+        for stop_idx, pass_ev in passed_stops:
+            t_pass = real_time(moving, motion.reaches(stop_distances[stop_idx] - stop_distances[index]))
+            executed[pass_ev.index] = [(t_pass, t_pass)]
+            vertices_at.add(t_pass)
         if divergent:
             spans = deviation_times(moving, planned, divergent)
             executed[change.index] = spans
             vertices_at.update(time for span in spans for time in span)
         elif change and change.kind == "shortcut":
             executed[change.index] = [(moving_from, arrival)]
+        index = end_stop
 
     dwell = stops[-1][1] - stops[-1][0]
     phases.append(Phase(arrival, arrival + dwell, motion, motion.duration, 0))
@@ -293,7 +321,7 @@ def run(request: JsonObject) -> JsonObject:
         trip = plan["trip_id"]
         if trip in assignment or plan["city_id"] != cartography["city_id"]:
             raise ValueError(f"Duplicate trip_id or wrong city_id for trip {trip}")
-        path = road_path(roads, plan["road_ids"])
+        path = road_path(roads, plan["road_ids"], geodesic=is_v2)
         if path.points != vertices(plan["coordinates"]):
             raise ValueError(f"Trip {trip} coordinates must follow its directed road_ids")
         stops = [(seconds(stop["arrival_at"]), seconds(stop["departure_at"])) for stop in plan["stops"]]
