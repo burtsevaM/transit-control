@@ -11,6 +11,36 @@ python -m unittest tests.test_foundation.AnalysisContractTest -v
 
 Синтетические и внешние треки используют один вход с планом и наблюдениями. Согласуйте вход с SIM и BACK, события и оценку с WEB и QA. Сопоставляйте пригодные наблюдения с радиусом остановки и окном расписания. Отчёт отдельно объясняет посещения, соблюдение расписания, события и недостаток данных. [Правила и открытые параметры](../../docs/01_AI_NATIVE_TECHNICAL_SPEC.md#trip-rules) · [План реализации MATH](MATH_IMPLEMENTATION_PLAN.md) · [Общие стыки](../../docs/interfaces/README.md)
 
+## Пилотный корпус рейсов SIM
+
+[Этап ML 1.1](https://github.com/burtsevaM/transit-control/issues/75) готовит сохранённые входы для последующей разметки и сравнения методов. Команды запускаются из корня на Python 3.12.
+
+```bash
+python -m backend.analysis.sim_corpus
+python -m backend.analysis.sim_corpus --output-dir data/generated/math-sim-corpus-repeat
+cmp data/generated/math-sim-corpus/manifest.json data/generated/math-sim-corpus-repeat/manifest.json
+python -m backend.analysis --analyze-trip data/generated/math-sim-corpus/surgut-outbound/detour-hidden/trip-01/analysis-input.json
+python -m unittest tests.test_analysis_sim_corpus -v
+```
+
+Команда создаёт новую папку в `data/generated/` и печатает число геометрий, рейсов, исполненных событий, уникальных доставленных измерений и доставок. Каждая папка рейса содержит обычный [экспорт SIM](../simulation/README.md#повторить-пример-из-сургута).
+
+| Файл | Назначение |
+| --- | --- |
+| `manifest.json` в корне | Паспорт корпуса. Содержит группы, источники, ID рейсов, seed, модельное время от эпохи до конца движения и последней стоянки, версии SIM, планов и картографии, а также пути и SHA-256 источников и выгруженных файлов. Пути источников идут от корня репозитория, остальные — от корня корпуса. |
+| `simulation-input.json`, `plans.json` | Точные настройки и план для повторного расчёта. Один сохранённый запуск повторяется командой `python -m backend.simulation --input <simulation-input.json> --output-dir <новая папка>`. |
+| `telemetry.ndjson` | Конверты доставки с `received_at` и исходным `observation.measured_at`. Повтор сохраняет исходный `observation_id`. |
+| `trip-01/analysis-input.json` | План и сырые наблюдения в порядке доставки. Вход для CLI MATH и последующего сравнения методов. |
+| `trip-01/qa-ground-truth.json` | Физическая траектория и журнал исполненных воздействий для QA и подготовки меток. `unexecuted_scenario_indices` в паспорте указывает индексы запросов в `config.scenario`, отсутствующих в журнале. |
+
+Пилот содержит 27 рейсов в четырёх группах. Сургут использует первый план и направленный объезд из [входа SIM](../../data/simulation/surgut-input.json) на дорогах OSM с учебным расписанием. Ещё три группы используют отдельные [синтетические графы](examples/sim-corpus-geometries.json): поворот под прямым углом, зигзаг и петлю с близкими ветками. Сохраняйте все варианты одной `scenario_group` в одной выборке при будущем разбиении train, validation и test. Ручные [контрольные входы QA](../../validation/README.md) доступны отдельно.
+
+В каждой группе есть штатный рейс, шум без физического схода, повтор и задержка доставки, чистый объезд, тот же объезд с частичной и полной потерей GPS на участке манёвра. Три учебных графа дают ещё по одному срезу. Для скрытого объезда потеря GPS охватывает фактический интервал манёвра. Запрошенный в том же окне повтор остаётся неисполненным, поскольку в это время SIM не создал измерений. В чистом сценарии `accuracy_m` сохраняется равным `null`, в зашумлённом SIM записывает масштаб гауссова шума. При неизвестной точности текущий детектор оставляет даже непрерывный объезд без подтверждённого события. Это свойство рабочего детектора учитывается при разметке и сравнении. [Профили GPS SIM #49](https://github.com/burtsevaM/transit-control/issues/49)
+
+Покрытие пилота ограничено четырьмя геометриями, сеткой GPS в 10 с и вычисленной телематикой. Тесты сверяют полные треки и интервалы парных манёвров, факты измерений и доставки, соответствие v1 и побайтовый повтор. Дрейф, данные РНИС и новые городские маршруты относятся к дальнейшим задачам SIM. Разметка и оценка качества моделей выполняются в последующих этапах ML. [Маршруты SIM #61](https://github.com/burtsevaM/transit-control/issues/61) · [План ML #74](https://github.com/burtsevaM/transit-control/issues/74)
+
+От SUMO использованы фиксированный seed и покадровая выгрузка траекторий. Группировка целых сценариев с картой и треками следует подходу Waymo Motion. В Transit Control SIM рассчитывает физику и GPS, а MATH получает существующий `AnalysisInput` v1. [Воспроизводимость SUMO](https://eclipse.dev/sumo/docs/Simulation/Randomness.html) · [Экспорт SUMO FCD](https://eclipse.dev/sumo/docs/Simulation/Output/FCDOutput.html) · [Формат сценария Waymo Motion](https://github.com/waymo-research/waymo-open-dataset/blob/master/src/waymo_open_dataset/protos/scenario.proto)
+
 ## Нормализация геометрии маршрута
 
 `normalize_shape` принимает разобранный массив JSON `shape` заказчика из двух или более пар WGS84 `[lat, lon]`. Функция возвращает новый массив `[lon, lat]` для `TripPlan.coordinates` и сохраняет исходный порядок, повторы вершин и входные данные.
