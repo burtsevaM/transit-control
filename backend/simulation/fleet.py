@@ -13,7 +13,129 @@ from .engine import ENGINE_V2
 from .rnis import MEGION_TURNAROUND_ROAD_ID, SERVICE_DATE, build_rnis_input
 
 SURGUT_DEMO = Path(__file__).resolve().parents[2] / "data/simulation/surgut-demo-input.json"
+SURGUT_META = Path(__file__).resolve().parents[2] / "data/simulation/surgut-demo-meta.json"
 SURGUT_RETURN = Path(__file__).resolve().parents[2] / "data/simulation/surgut-return-template.json"
+
+
+def generate_surgut_showcase(
+    *,
+    seed: int = 42,
+    sample_interval_s: float = 10.0,
+    demo_path: Path = SURGUT_DEMO,
+    meta_path: Path = SURGUT_META,
+) -> JsonObject:
+    """Build the 4-bus Surgut showcase: shared jam, camera GPS impairments + GOST flush, detour, and clean control."""
+    demo = json.loads(demo_path.read_text(encoding="utf-8"))
+    meta = json.loads(meta_path.read_text(encoding="utf-8"))
+    by_trip = _extract_placements_by_trip(demo)
+
+    p1 = copy.deepcopy(demo["plans"][0])  # bus-01: Route 10 forward (shared jam)
+    p2 = copy.deepcopy(demo["plans"][1])  # bus-02: Route 2 loop (shared jam + camera GPS/outage)
+    p3 = copy.deepcopy(demo["plans"][2])  # bus-03: Route 10 forward (observable >500m detour)
+    p4 = copy.deepcopy(demo["plans"][1])  # bus-04: Route 2 loop control (outside jam window)
+    p4["trip_id"] = "surgut-showcase-ctrl"
+
+    # Shift bus-02 so it crosses the shared 30 let Pobedy jam corridor in the same window as bus-01.
+    # Shift bus-03 +6 min so it passes after the jam ends and cleanly executes the observable detour.
+    jam_enter_p1 = datetime.fromisoformat(p1["stops"][7]["departure_at"])
+    p2_shift = jam_enter_p1 - datetime.fromisoformat(p2["stops"][0]["departure_at"])
+    p2 = _shift_plan(p2, "surgut-showcase-loop-cam", datetime.fromisoformat(p2["stops"][0]["arrival_at"]) + p2_shift)
+    p3 = _shift_plan(p3, "surgut-demo-10-02", datetime.fromisoformat(p3["stops"][0]["arrival_at"]) + timedelta(minutes=6))
+    p4 = _shift_plan(p4, "surgut-showcase-ctrl", datetime.fromisoformat(p2["stops"][0]["arrival_at"]) + timedelta(minutes=25))
+
+    placements = (
+        _clone_placements(by_trip, p1["trip_id"], p1["trip_id"])
+        + _clone_placements(by_trip, demo["plans"][1]["trip_id"], p2["trip_id"])
+        + _clone_placements(by_trip, p3["trip_id"], p3["trip_id"])
+        + _clone_placements(by_trip, demo["plans"][1]["trip_id"], p4["trip_id"])
+    )
+
+    model_start = demo["config"]["model_start_at"]
+    latest = (datetime.fromisoformat(p4["stops"][-1]["departure_at"]) + timedelta(minutes=5)).isoformat()
+    jam_start = (jam_enter_p1 + timedelta(seconds=10)).isoformat()
+    jam_end = (jam_enter_p1 + timedelta(minutes=3, seconds=30)).isoformat()
+
+    cam_t = datetime.fromisoformat(p2["stops"][4]["departure_at"])
+    detour_t = datetime.fromisoformat(p3["stops"][10]["departure_at"])
+
+    scenario = [
+        {
+            "vehicle_id": "*",
+            "kind": "stop_placement",
+            "start_at": model_start,
+            "end_at": latest,
+            "parameters": {"placements": placements},
+        },
+        {
+            "vehicle_id": "*",
+            "kind": "telemetry_profile",
+            "start_at": model_start,
+            "end_at": latest,
+            "parameters": {"default_accuracy_m": 5.0},
+        },
+        {
+            "vehicle_id": "*",
+            "kind": "traffic",
+            "start_at": jam_start,
+            "end_at": jam_end,
+            "parameters": {"speed_factor": 0.3, "road_ids": meta["shared_jam_road_ids"]},
+        },
+        {
+            "vehicle_id": "bus-02",
+            "kind": "gps_drift",
+            "start_at": (cam_t - timedelta(seconds=30)).isoformat(),
+            "end_at": (cam_t + timedelta(seconds=90)).isoformat(),
+            "parameters": {"trip_id": p2["trip_id"], "sigma_m": 6.0, "tau_s": 30.0},
+        },
+        {
+            "vehicle_id": "bus-02",
+            "kind": "gps_outlier",
+            "start_at": (cam_t + timedelta(seconds=15)).isoformat(),
+            "end_at": (cam_t + timedelta(seconds=35)).isoformat(),
+            "parameters": {"trip_id": p2["trip_id"], "east_m": 120.0, "north_m": 90.0},
+        },
+        {
+            "vehicle_id": "bus-02",
+            "kind": "gps_loss",
+            "start_at": (cam_t + timedelta(seconds=40)).isoformat(),
+            "end_at": (cam_t + timedelta(seconds=70)).isoformat(),
+            "parameters": {"trip_id": p2["trip_id"]},
+        },
+        {
+            "vehicle_id": "bus-02",
+            "kind": "delivery_outage",
+            "start_at": (cam_t + timedelta(seconds=80)).isoformat(),
+            "end_at": (cam_t + timedelta(seconds=120)).isoformat(),
+            "parameters": {"trip_id": p2["trip_id"], "flush_step_s": 1.0},
+        },
+        {
+            "vehicle_id": "bus-02",
+            "kind": "delivery_repeat",
+            "start_at": (cam_t + timedelta(seconds=125)).isoformat(),
+            "end_at": (cam_t + timedelta(seconds=140)).isoformat(),
+            "parameters": {"trip_id": p2["trip_id"], "seconds": 12},
+        },
+        {
+            "vehicle_id": "bus-03",
+            "kind": "route_deviation",
+            "start_at": (detour_t - timedelta(seconds=15)).isoformat(),
+            "end_at": (detour_t + timedelta(seconds=20)).isoformat(),
+            "parameters": {"trip_id": p3["trip_id"], "leg_index": 10, "road_ids": meta["detour_leg10_road_ids"]},
+        },
+    ]
+
+    return {
+        "cartography": demo["cartography"],
+        "plans": [p1, p2, p3, p4],
+        "config": {
+            "seed": seed,
+            "vehicle_count": 4,
+            "model_start_at": model_start,
+            "sample_interval_s": sample_interval_s,
+            "inputs": dict(demo["config"]["inputs"]),
+            "scenario": scenario,
+        },
+    }
 
 
 def _shift_plan(template: JsonObject, trip_id: str, start_at: datetime) -> JsonObject:
@@ -257,8 +379,9 @@ def generate_rnis_fleet(
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--city", choices=["surgut", "priobie", "megion"], required=True)
-    parser.add_argument("--vehicles", type=int, required=True)
-    parser.add_argument("--trips", type=int, required=True)
+    parser.add_argument("--vehicles", type=int)
+    parser.add_argument("--trips", type=int)
+    parser.add_argument("--showcase", action="store_true", help="Build the 4-bus Surgut demonstration scenario")
     parser.add_argument("--headway-s", type=float, default=120.0)
     parser.add_argument("--seed", type=int, default=42)
     parser.add_argument("--sample-interval-s", type=float, default=10.0)
@@ -267,7 +390,13 @@ def main() -> None:
     args = parser.parse_args()
 
     try:
-        if args.city == "surgut":
+        if args.showcase:
+            if args.city != "surgut":
+                parser.error("--showcase is only defined for --city surgut")
+            req = generate_surgut_showcase(seed=args.seed, sample_interval_s=args.sample_interval_s)
+        elif args.city == "surgut":
+            if args.vehicles is None or args.trips is None:
+                parser.error("--vehicles and --trips are required unless --showcase is set")
             req = generate_surgut_fleet(
                 vehicles=args.vehicles,
                 trips=args.trips,
@@ -276,6 +405,8 @@ def main() -> None:
                 sample_interval_s=args.sample_interval_s,
             )
         else:
+            if args.vehicles is None or args.trips is None:
+                parser.error("--vehicles and --trips are required")
             if not args.case:
                 parser.error("--case is required for priobie and megion")
             req = generate_rnis_fleet(
