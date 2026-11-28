@@ -2,15 +2,22 @@
 
 Автобус может пройти все остановки и при этом срезать путь между ними. Проект моделирует движение автобусов по дорогам OpenStreetMap, обнаруживает такие сходы и объясняет, почему рейс получил зачёт или незачёт.
 
-**Состояние проекта:** репозиторий подготовлен для командной разработки. Сейчас доступны черновик форматов данных, примеры и проверки. Реализация приложения ведётся через Issues.
+**Состояние проекта:** репозиторий подготовлен для командной разработки. Сейчас доступны черновик форматов данных, примеры и проверки. План разработки собран в Issues.
 
-[Открыть задачи](https://github.com/burtsevaM/transit-control/issues) · [Требования кейса](docs/case.md) · [Форматы данных](contracts/README.md)
+[Задачи по порядку](https://github.com/burtsevaM/transit-control/issues?q=is%3Aissue+is%3Aopen+sort%3Acreated-asc) · [Требования кейса](docs/case.md) · [Форматы данных](contracts/README.md)
 
 ## С чего начать
 
-1. Возьми открытую задачу и назначь себя исполнителем. В начале задачи написано, что сделать, и как проверить результат. Технические подсказки для агента находятся в раскрывающемся блоке.
-2. Для первого сквозного сценария начните с [форматов данных](https://github.com/burtsevaM/transit-control/issues/1) и [тестового маршрута](https://github.com/burtsevaM/transit-control/issues/2). Параллельно можно начать [2D-карту](https://github.com/burtsevaM/transit-control/issues/3) на готовых примерах.
-3. Открой небольшой PR в `main`. Укажи номер задачи, как проверить результат и что показали проверки. Для полной реализации используй `Closes #N`, для частичной — `Refs #N`.
+| Этап | Порядок задач |
+| --- | --- |
+| Можно начать сразу | [01. форматы данных](https://github.com/burtsevaM/transit-control/issues/1) и [03. 2D-карта на примерах](https://github.com/burtsevaM/transit-control/issues/3). |
+| После форматов | [02. маршрут](https://github.com/burtsevaM/transit-control/issues/2) → [04. движение](https://github.com/burtsevaM/transit-control/issues/4) → [05. GPS и эталон](https://github.com/burtsevaM/transit-control/issues/5). Параллельно [06. обработка GPS](https://github.com/burtsevaM/transit-control/issues/6) → [07. поиск сходов](https://github.com/burtsevaM/transit-control/issues/7) → [08. зачёт рейса](https://github.com/burtsevaM/transit-control/issues/8). |
+| Собрать и проверить | После 05 и 08 — [09. поток и файлы](https://github.com/burtsevaM/transit-control/issues/9) → [10. управление и отчёт](https://github.com/burtsevaM/transit-control/issues/10) → [11. сквозное демо](https://github.com/burtsevaM/transit-control/issues/11). Макет задачи 10 можно начать после 03. |
+| Дополнения | [12. сравнение ML и гибрида](https://github.com/burtsevaM/transit-control/issues/12) после 11. [13. 3D-показ](https://github.com/burtsevaM/transit-control/issues/13) после 10. |
+
+У каждой задачи в начале есть подсказка «Когда начать». Выберите доступную задачу, назначьте себя исполнителем и сверяйте результат с её чеклистом. Технические подсказки находятся в блоке «Для агента».
+
+Для PR укажите номер задачи и результаты проверки. Для полной реализации используйте `Closes #N`, для частичной — `Refs #N`.
 
 В Issues две метки по направлению работы — `backend` (включая анализ и ML) и `frontend` (интерфейс и карта).
 
