@@ -21,9 +21,12 @@ _ROUTE_LIMIT_REASONS = {
 def analyze_trip(
     request: JsonObject, *, stop_radius_m: float = DEFAULT_STOP_RADIUS_M,
     vehicle_id: str | None = None, profiles: list[JsonObject] | None = None,
+    deviation_settings: JsonObject | None = None,
 ) -> JsonObject:
     """Return the v1 analysis and local facts and settings for a repeatable run."""
-    visits, route = _analyze_stops_and_route(request, stop_radius_m=stop_radius_m)
+    visits, route = _analyze_stops_and_route(
+        request, stop_radius_m=stop_radius_m, deviation_settings=deviation_settings,
+    )
     observations = request["observations"]
     if observations:
         observed_vehicle_id = observations[0]["vehicle_id"]
