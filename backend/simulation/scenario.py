@@ -6,11 +6,13 @@ from contracts.fixtures import JsonObject
 
 ROUTE_KINDS = {"route_deviation", "shortcut"}
 MOTION_KINDS = {"traffic", "breakdown"}
-GPS_KINDS = {"gps_noise", "gps_outlier", "gps_bias", "gps_spoof", "gps_loss"}
-DELIVERY_KINDS = {"delivery_delay", "delivery_repeat", "delivery_loss"}
-CONFIG_KINDS = {"stop_placement", "motion_profile"}
-V1_KINDS = ROUTE_KINDS | MOTION_KINDS | GPS_KINDS | DELIVERY_KINDS | {"departure_offset"}
-V2_KINDS = V1_KINDS | CONFIG_KINDS | {"stop_pass_through"}
+V1_GPS_KINDS = {"gps_noise", "gps_outlier", "gps_bias", "gps_spoof", "gps_loss"}
+GPS_KINDS = V1_GPS_KINDS | {"gps_drift"}
+V1_DELIVERY_KINDS = {"delivery_delay", "delivery_repeat", "delivery_loss"}
+DELIVERY_KINDS = V1_DELIVERY_KINDS | {"delivery_outage"}
+CONFIG_KINDS = {"stop_placement", "motion_profile", "telemetry_profile"}
+V1_KINDS = ROUTE_KINDS | MOTION_KINDS | V1_GPS_KINDS | V1_DELIVERY_KINDS | {"departure_offset"}
+V2_KINDS = V1_KINDS | CONFIG_KINDS | {"stop_pass_through", "gps_drift", "delivery_outage"}
 
 
 @dataclass(frozen=True)
@@ -57,6 +59,36 @@ def _validate_placement(item: object, index: int, vehicle: str, assignment: dict
         number(item, "offset_m", 0)
     if "along_road_m" in item:
         number(item, "along_road_m", 0)
+
+
+def _validate_reported_accuracy(parameters: JsonObject, index: int, allow_v2: bool) -> None:
+    if "reported_accuracy_m" not in parameters:
+        return
+    if not allow_v2:
+        raise ValueError(f"scenario[{index}] reported_accuracy_m requires sim-engine-2")
+    number(parameters, "reported_accuracy_m", 0)
+
+
+def _validate_kinematics_override(parameters: JsonObject, index: int, allow_v2: bool) -> None:
+    if "speed_kmh" in parameters:
+        if not allow_v2:
+            raise ValueError(f"scenario[{index}] speed_kmh override requires sim-engine-2")
+        number(parameters, "speed_kmh", 0)
+    if "heading_deg" in parameters:
+        if not allow_v2:
+            raise ValueError(f"scenario[{index}] heading_deg override requires sim-engine-2")
+        if parameters["heading_deg"] is not None:
+            deg = number(parameters, "heading_deg", 0)
+            if deg >= 360:
+                raise ValueError(f"scenario[{index}] heading_deg must be in [0, 360)")
+
+
+def _validate_telemetry_profile(parameters: JsonObject, index: int) -> None:
+    for key in ("moving_interval_s", "stopped_interval_s"):
+        if key in parameters and number(parameters, key, 0) <= 0:
+            raise ValueError(f"scenario[{index}] telemetry_profile {key} must be > 0")
+    if "default_accuracy_m" in parameters and parameters["default_accuracy_m"] is not None:
+        number(parameters, "default_accuracy_m", 0)
 
 
 def read_events(
@@ -115,15 +147,31 @@ def read_events(
                     raise ValueError(f"scenario[{index}] motion_profile {key} must be > 0")
         elif kind == "gps_noise":
             number(parameters, "sigma_m", 0)
-        elif kind in {"gps_bias", "gps_outlier"}:
+            _validate_reported_accuracy(parameters, index, allow_v2)
+        elif kind == "gps_drift":
+            number(parameters, "sigma_m", 0)
+            if number(parameters, "tau_s", 0) <= 0:
+                raise ValueError(f"scenario[{index}] gps_drift tau_s must be > 0")
+            _validate_reported_accuracy(parameters, index, allow_v2)
+        elif kind == "gps_bias":
             number(parameters, "east_m")
             number(parameters, "north_m")
+        elif kind == "gps_outlier":
+            number(parameters, "east_m")
+            number(parameters, "north_m")
+            _validate_kinematics_override(parameters, index, allow_v2)
         elif kind == "gps_spoof":
             _validate_position(parameters.get("position"), "GPS spoof position")
+            _validate_kinematics_override(parameters, index, allow_v2)
         elif kind in {"delivery_delay", "delivery_repeat"}:
             number(parameters, "seconds", 0)
+        elif kind == "delivery_outage":
+            if "flush_step_s" in parameters:
+                number(parameters, "flush_step_s", 0)
         elif kind == "departure_offset":
             number(parameters, "seconds")
+        elif kind == "telemetry_profile":
+            _validate_telemetry_profile(parameters, index)
         elif kind == "stop_placement":
             placements = parameters.get("placements")
             if placements is not None:

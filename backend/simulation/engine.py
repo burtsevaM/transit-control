@@ -8,7 +8,7 @@ from contracts.fixtures import JsonObject
 
 from .geometry import TRACE_EPSILON_M, Path, project_stops_to_path, road_index, road_path, vector, vertices
 from .scenario import CONFIG_KINDS, MOTION_KINDS, ROUTE_KINDS, Event, number, read_events
-from .telemetry import Fix, deliver, measure
+from .telemetry import Fix, TelemetryContext, deliver, measure, sample_ticks
 
 REVISION = "sim-engine-1"
 ENGINE_V2 = "sim-engine-2"
@@ -623,6 +623,7 @@ def run(request: JsonObject) -> JsonObject:
     step = round(number(config, "sample_interval_s", 0) * MICROSECONDS)
     if step == 0:
         raise ValueError("sample_interval_s must be at least one microsecond after rounding")
+    sample_interval_s = config["sample_interval_s"]
     epoch = datetime.fromisoformat(config["model_start_at"].upper()).astimezone(UTC)
     vehicle_count, seed = int(config["vehicle_count"]), int(config["seed"])
     if vehicle_count > len(request["plans"]):
@@ -658,9 +659,11 @@ def run(request: JsonObject) -> JsonObject:
     global_configs = [event for event in scenarios.get("*", []) if event.kind in CONFIG_KINDS]
     for vehicle, trips in vehicles.items():
         trips.sort(key=lambda trip: trip[2][0][0])
-        ready, next_tick = 0.0, 0
+        ready, last_sample_us = 0.0, None
         previous = None
         applied_outliers: set[int] = set()
+        drift_states: dict[int, tuple[float, float, float]] = {}
+        outage_counts: dict[int, int] = {}
         for plan, path, stops in trips:
             trip = plan["trip_id"]
             if previous:
@@ -673,6 +676,11 @@ def run(request: JsonObject) -> JsonObject:
             vehicle_events = [event for event in scenarios[vehicle] if event.parameters.get("trip_id", trip) == trip]
             events = [event for event in vehicle_events if event.kind not in CONFIG_KINDS]
             config_events = global_configs + [event for event in vehicle_events if event.kind in CONFIG_KINDS]
+            profiles = (
+                sorted((e for e in global_configs if e.kind == "telemetry_profile"), key=lambda e: e.index)
+                + sorted((e for e in vehicle_events if e.kind == "telemetry_profile" and "trip_id" not in e.parameters), key=lambda e: e.index)
+                + sorted((e for e in vehicle_events if e.kind == "telemetry_profile" and "trip_id" in e.parameters), key=lambda e: e.index)
+            )
             phases, marks, executed = run_trip(plan, path, stops, roads, events, ready, config_events, is_v2=is_v2)
             ready = phases[-1].end
             starts = [phase.start for phase in phases]
@@ -680,11 +688,9 @@ def run(request: JsonObject) -> JsonObject:
             def fix(at: float) -> Fix:
                 return phases[max(0, bisect_right(starts, at) - 1)].fix(at)
 
-            start_us, end_us = round(starts[0] * MICROSECONDS), round(ready * MICROSECONDS)
-            first = max(next_tick, (start_us + step - 1) // step)
-            last = end_us // step
-            next_tick = max(first, last + 1)
-            ticks = [(tick, tick * step / MICROSECONDS) for tick in range(first, last + 1)]
+            ticks, last_sample_us = sample_ticks(
+                starts, phases, ready, step, sample_interval_s, profiles, last_sample_us, is_v2=is_v2,
+            )
             marks.update(starts)
             marks.update(at for _, at in ticks)
             marks.add(ready)
@@ -693,19 +699,43 @@ def run(request: JsonObject) -> JsonObject:
                 for at in sorted(marks)
             }
             effects = {}
+            ctx = TelemetryContext(
+                sample_interval_s=sample_interval_s,
+                profiles=profiles,
+                drift_states=drift_states,
+                outage_counts=outage_counts,
+            ) if is_v2 else None
             samples = ((tick, at, fix(at)) for tick, at in ticks)
-            observations = measure(samples, events, effects, applied_outliers, seed, vehicle, trip, stamp)
-            packets.extend(deliver(observations, events, effects, stamp))
-            executed.update({index: [interval] for index, interval in effects.items()})
-            actual_events = sorted((start, end, event.index, event) for event in events
-                                   for start, end in executed.get(event.index, []))
+            observations = measure(samples, events, effects, applied_outliers, seed, vehicle, trip, stamp, context=ctx)
+            packets.extend(deliver(observations, events, effects, stamp, context=ctx))
+            if ctx is not None:
+                actual_events = sorted(
+                    [
+                        (start, end, event.index, event, event.parameters)
+                        for event in events
+                        for start, end in executed.get(event.index, [])
+                    ]
+                    + [
+                        (start, end, event.index, event, event.parameters | {"observation_ids": obs_ids})
+                        for event in events
+                        for start, end, _, obs_ids in ctx.spans.get(event.index, [])
+                    ],
+                    key=lambda item: (item[0], item[1], item[2]),
+                )
+            else:
+                executed.update({index: [interval] for index, interval in effects.items()})
+                actual_events = sorted(
+                    (start, end, event.index, event, event.parameters)
+                    for event in events
+                    for start, end in executed.get(event.index, [])
+                )
             ground_truth.append({
                 "trip_id": trip,
                 "positions": [{"model_at": at, "position": position} for at, position in positions.items()],
                 "executed_events": [
                     {"vehicle_id": vehicle, "kind": event.kind, "start_at": stamp(start), "end_at": stamp(end)}
-                    | ({"parameters": event.parameters} if event.parameters else {})
-                    for start, end, _, event in actual_events
+                    | ({"parameters": params} if params else {})
+                    for start, end, _, event, params in actual_events
                 ],
             })
     packets.sort(key=lambda packet: packet[0])
