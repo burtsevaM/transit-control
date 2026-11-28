@@ -87,10 +87,18 @@ def run_hybrid(
 
     request = json.loads(data)
     run = analyze_trip(request, vehicle_id=vehicle_id)
-    baseline = run["analysis"]
     prediction = predict(model_dir, input_path, nominal_sim_accuracy=nominal_sim_accuracy)
     if prediction["input_sha256"] != input_hash:
         raise ValueError("Random Forest and MATH must use the same saved AnalysisInput")
+    run = combine_hybrid(request, run, prediction)
+    if replay is not None and replay != run:
+        raise ValueError("Replay does not match the saved versions, settings, profile or result")
+    return run
+
+
+def combine_hybrid(request: JsonObject, run: JsonObject, prediction: JsonObject) -> JsonObject:
+    """Reuse the hybrid with MATH and RF results computed on the same input."""
+    baseline = run["analysis"]
     if prediction["method_revision"] != RF_REVISION or prediction["gaps"] != run["route"]["gaps"]:
         raise ValueError("Random Forest and MATH GPS preparation must agree")
 
@@ -101,26 +109,24 @@ def run_hybrid(
         gps_quality=baseline["assessment"]["data_quality"],
     )
     assessment["reasons"].extend(_route_limit_reasons(run["route"]))
-    run["analysis"] = baseline | {"events": events, "assessment": assessment}
-    _RESULT.validate(run["analysis"])
+    analysis = baseline | {"events": events, "assessment": assessment}
+    _RESULT.validate(analysis)
 
-    run["hybrid"] = {
+    hybrid = {
         "version": 1, "method_revision": METHOD_REVISION, "contract_revision": "foundation-v1",
-        "input_sha256": input_hash, "plan_revision": plan["revision"],
+        "input_sha256": prediction["input_sha256"], "plan_revision": plan["revision"],
         "rules_revision": assessment["rules_revision"], "vehicle_id": assessment["vehicle_id"],
         "merge_policy": MERGE_POLICY, "runtime": ml_runtime(),
         "model": {
             "method_revision": prediction["method_revision"], "model_sha256": prediction["model_sha256"],
             "feature_revision": FEATURE_REVISION, "window_s": WINDOW_S,
             "event_revision": EVENT_REVISION, "event_settings": EVENT_SETTINGS,
-            "threshold": prediction["threshold"], "nominal_sim_accuracy": nominal_sim_accuracy,
+            "threshold": prediction["threshold"], "nominal_sim_accuracy": prediction["nominal_sim_accuracy"],
         },
         "math_event_ids": [event["event_id"] for event in baseline["events"]],
         "candidates": candidates,
     }
-    if replay is not None and replay != run:
-        raise ValueError("Replay does not match the saved versions, settings, profile or result")
-    return run
+    return run | {"analysis": analysis, "hybrid": hybrid}
 
 
 def main() -> None:

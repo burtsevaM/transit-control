@@ -31,10 +31,8 @@ def assemble_scored_events(
     completed = []
     outside, supported, returning = [], [], []
     inside_seen = False
-    for fix, accuracy, ids in observed_fixes(gps):
+    for fix, accuracy, ids in observed_fixes(gps, nominal_sim_accuracy=nominal_sim_accuracy):
         instant = fix["model_at"]
-        if accuracy is None and nominal_sim_accuracy:
-            accuracy = 0
         state = _corridor_state(fix["distance_to_route_m"], accuracy, tolerance, tolerance)
         if instant in breaks or state not in {"inside", "outside"}:
             outside, supported, returning = [], [], []

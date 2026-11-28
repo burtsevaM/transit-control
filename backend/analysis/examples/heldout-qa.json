@@ -1,0 +1,58 @@
+{
+  "matching": {"revision": "heldout-route-events-1", "minimum_time_iou": 0.5},
+  "cases": {
+    "hairpin-normal": {
+      "variant": "normal", "slices": ["close-branches", "normal"], "effects": [], "events": []
+    },
+    "hairpin-noise": {
+      "variant": "noise", "slices": ["close-branches", "gps-noise"], "effects": ["gps_noise"], "events": []
+    },
+    "hairpin-repeat": {
+      "variant": "repeat", "slices": ["close-branches", "delivery"], "effects": ["delivery_delay", "delivery_repeat"], "events": []
+    },
+    "hairpin-gps-drift": {
+      "variant": "gps-drift", "slices": ["close-branches", "gps-drift"], "effects": ["gps_bias"], "events": []
+    },
+    "hairpin-detour": {
+      "variant": "detour", "slices": ["close-branches", "detour", "observable"],
+      "effects": [],
+      "events": [{
+        "kind": "route_deviation", "visibility": "observed",
+        "support": {"start_at": "2026-11-28T08:00:20Z", "end_at": "2026-11-28T08:03:10Z"},
+        "observed": {"start_at": "2026-11-28T08:00:20Z", "end_at": "2026-11-28T08:03:10Z"}
+      }]
+    },
+    "hairpin-shortcut": {
+      "variant": "shortcut", "slices": ["close-branches", "shortcut", "observable"],
+      "effects": [],
+      "events": [{
+        "kind": "shortcut", "visibility": "observed",
+        "support": {"start_at": "2026-11-28T08:00:20Z", "end_at": "2026-11-28T08:00:50Z"},
+        "observed": {"start_at": "2026-11-28T08:00:20Z", "end_at": "2026-11-28T08:00:50Z"}
+      }]
+    },
+    "hairpin-detour-partial": {
+      "variant": "detour-partial", "slices": ["close-branches", "detour", "partial"],
+      "effects": ["gps_loss"],
+      "events": [{
+        "kind": "route_deviation", "visibility": "partial",
+        "support": {"start_at": "2026-11-28T08:01:40Z", "end_at": "2026-11-28T08:03:10Z"},
+        "observed": {"start_at": null, "end_at": "2026-11-28T08:03:10Z"}
+      }]
+    },
+    "hairpin-sparse-detour": {
+      "variant": "sparse-detour", "slices": ["close-branches", "detour", "partial", "sparse"],
+      "effects": [],
+      "events": [{
+        "kind": "route_deviation", "visibility": "partial",
+        "support": {"start_at": "2026-11-28T08:00:30Z", "end_at": "2026-11-28T08:03:00Z"},
+        "observed": {"start_at": null, "end_at": null}
+      }]
+    },
+    "hairpin-detour-hidden": {
+      "variant": "detour-hidden", "slices": ["close-branches", "detour", "hidden"],
+      "effects": ["gps_loss"],
+      "events": [{"kind": "route_deviation", "visibility": "hidden"}]
+    }
+  }
+}
