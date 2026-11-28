@@ -13,6 +13,28 @@ DELIVERY_KINDS = V1_DELIVERY_KINDS | {"delivery_outage"}
 CONFIG_KINDS = {"stop_placement", "motion_profile", "telemetry_profile"}
 V1_KINDS = ROUTE_KINDS | MOTION_KINDS | V1_GPS_KINDS | V1_DELIVERY_KINDS | {"departure_offset"}
 V2_KINDS = V1_KINDS | CONFIG_KINDS | {"stop_pass_through", "gps_drift", "delivery_outage"}
+WILDCARD_KINDS = CONFIG_KINDS | {"traffic"}
+
+ALLOWED_PARAMS: dict[str, set[str]] = {
+    "departure_offset": {"trip_id", "seconds"},
+    "route_deviation": {"trip_id", "leg_index", "end_leg_index", "road_ids"},
+    "shortcut": {"trip_id", "leg_index", "end_leg_index", "road_ids"},
+    "stop_pass_through": {"trip_id", "stop_index"},
+    "traffic": {"trip_id", "speed_factor", "road_ids", "stop_go"},
+    "breakdown": {"trip_id"},
+    "gps_noise": {"trip_id", "sigma_m", "reported_accuracy_m"},
+    "gps_drift": {"trip_id", "sigma_m", "tau_s", "reported_accuracy_m"},
+    "gps_bias": {"trip_id", "east_m", "north_m"},
+    "gps_outlier": {"trip_id", "east_m", "north_m", "speed_kmh", "heading_deg"},
+    "gps_spoof": {"trip_id", "position", "speed_kmh", "heading_deg"},
+    "gps_loss": {"trip_id"},
+    "delivery_delay": {"trip_id", "seconds"},
+    "delivery_repeat": {"trip_id", "seconds"},
+    "delivery_loss": {"trip_id"},
+    "delivery_outage": {"trip_id", "flush_step_s"},
+    "motion_profile": {"trip_id", "acceleration_m_s2", "deceleration_m_s2", "max_speed_m_s"},
+    "telemetry_profile": {"trip_id", "moving_interval_s", "stopped_interval_s", "default_accuracy_m"},
+}
 
 
 @dataclass(frozen=True)
@@ -44,6 +66,9 @@ def _validate_position(value: object, label: str) -> None:
 def _validate_placement(item: object, index: int, vehicle: str, assignment: dict[str, str]) -> None:
     if not isinstance(item, dict):
         raise ValueError(f"scenario[{index}] placement must be an object")
+    extra = set(item) - {"trip_id", "stop_index", "stop_id", "road_id", "road_position", "offset_m", "along_road_m"}
+    if extra:
+        raise ValueError(f"Unknown parameter(s) {sorted(extra)} at scenario[{index}] stop_placement")
     stop_id = item.get("stop_id")
     road_id = item.get("road_id")
     if not isinstance(stop_id, str) or not stop_id or not isinstance(road_id, str) or not road_id:
@@ -98,6 +123,7 @@ def read_events(
     seconds: Callable[[str], float],
     *,
     allow_v2: bool = False,
+    valid_roads: set[str] | None = None,
 ) -> dict[str, list[Event]]:
     allowed_kinds = V2_KINDS if allow_v2 else V1_KINDS
     events = {vehicle: [] for vehicle in vehicles}
@@ -109,11 +135,15 @@ def read_events(
         parameters = row.get("parameters", {})
         if kind not in allowed_kinds or vehicle not in events or end <= start:
             raise ValueError(f"Invalid scenario kind, vehicle or time window at scenario[{index}]")
-        if vehicle == "*" and kind not in CONFIG_KINDS:
+        if vehicle == "*" and kind not in WILDCARD_KINDS:
             raise ValueError(f"scenario[{index}] wildcard vehicle_id='*' is not allowed for {kind}")
+        if allow_v2 and kind != "stop_placement":
+            extra = set(parameters) - ALLOWED_PARAMS[kind]
+            if extra:
+                raise ValueError(f"Unknown parameter(s) {sorted(extra)} at scenario[{index}] for {kind}")
         trip = parameters.get("trip_id")
         if ("trip_id" in parameters or kind in ROUTE_KINDS | {"departure_offset", "stop_pass_through"}) and kind != "stop_placement":
-            if not isinstance(trip, str) or assignment.get(trip) != vehicle:
+            if not isinstance(trip, str) or trip not in assignment or (vehicle != "*" and assignment.get(trip) != vehicle):
                 raise ValueError(f"scenario[{index}] requires a trip_id assigned to {vehicle}")
         if kind in ROUTE_KINDS:
             road_ids, leg = parameters.get("road_ids"), parameters.get("leg_index")
@@ -133,12 +163,25 @@ def read_events(
         elif kind == "traffic":
             if not 0 < number(parameters, "speed_factor", 0, 1) < 1:
                 raise ValueError("Traffic speed_factor must be between 0 and 1")
+            if "road_ids" in parameters:
+                if not allow_v2:
+                    raise ValueError(f"scenario[{index}] traffic road_ids requires sim-engine-2")
+                road_ids = parameters["road_ids"]
+                if not isinstance(road_ids, list) or not road_ids or not all(isinstance(r, str) and r for r in road_ids):
+                    raise ValueError(f"scenario[{index}] traffic road_ids must be a non-empty list of road_id strings")
+                if valid_roads is not None:
+                    unknown = [r for r in road_ids if r not in valid_roads]
+                    if unknown:
+                        raise ValueError(f"Unknown road_id {unknown[0]!r} in traffic.road_ids at scenario[{index}]")
             if "stop_go" in parameters:
                 if not allow_v2:
                     raise ValueError(f"scenario[{index}] traffic stop_go requires sim-engine-2")
                 stop_go = parameters["stop_go"]
                 if not isinstance(stop_go, dict):
                     raise ValueError(f"scenario[{index}] traffic stop_go must be an object")
+                extra_sg = set(stop_go) - {"move_s", "stop_s"}
+                if extra_sg:
+                    raise ValueError(f"Unknown parameter(s) {sorted(extra_sg)} in traffic.stop_go at scenario[{index}]")
                 if number(stop_go, "move_s") <= 0 or number(stop_go, "stop_s") <= 0:
                     raise ValueError(f"scenario[{index}] traffic stop_go move_s and stop_s must be > 0")
         elif kind == "motion_profile":
@@ -175,6 +218,8 @@ def read_events(
         elif kind == "stop_placement":
             placements = parameters.get("placements")
             if placements is not None:
+                if set(parameters) - {"placements"}:
+                    raise ValueError(f"Unknown parameter(s) {sorted(set(parameters) - {'placements'})} at scenario[{index}] stop_placement")
                 if not isinstance(placements, list) or not placements:
                     raise ValueError(f"scenario[{index}] stop_placement placements must be a non-empty list")
                 for item in placements:

@@ -442,16 +442,71 @@ def build_surgut_demo(pbf_path: Path) -> tuple[dict, dict]:
     return request, meta
 
 
+def build_surgut_return_template(pbf_path: Path) -> dict:
+    """Build Route 10 return template (Университет -> п. Финский) for multi-turn fleet dispatch."""
+    from math import hypot
+    nodes, ways, rel10_members, _ = _load_osm(pbf_path)
+    adj = _build_split_graph(ways)
+    plats = [ref for t, ref, role in rel10_members if t == "n" and role.startswith(("platform", "stop"))][14:]
+    adj_nodes = list(adj.keys())
+    waypoints = [3818367098]
+    for nid in plats[:-1]:
+        pos = nodes[nid][0]
+        best = min(adj_nodes, key=lambda u: hypot(*vector(nodes[u][0], pos)))
+        if best != waypoints[-1]:
+            waypoints.append(best)
+    waypoints.extend([347329835, 10727828554])
+    ret_edges = []
+    for a, b in zip(waypoints, waypoints[1:]):
+        ret_edges.extend(_bfs(adj, a, b))
+
+    roads = {}
+    for wid, u, v in ret_edges:
+        rid = f"osm:{wid}:{u}:{v}"
+        if rid not in roads:
+            roads[rid] = {
+                "road_id": rid,
+                "from_node": str(u),
+                "to_node": str(v),
+                "coordinates": _way_edge_coords(ways, nodes, wid, u, v),
+            }
+    rindex = road_index({"roads": list(roads.values())})
+    ret_road_ids = [f"osm:{w}:{u}:{v}" for w, u, v in ret_edges]
+    p_ret = road_path(rindex, ret_road_ids)
+    stops_raw = [
+        {"stop_id": f"osm:node:{nid}", "name": nodes[nid][1].get("name", f"Stop {nid}"), "position": nodes[nid][0]}
+        for nid in plats
+    ]
+    t0 = datetime(2026, 11, 28, 8, 30, 0, tzinfo=TZ_PLUS_5)
+    stops_sched, placements = _schedule_stops(p_ret, stops_raw, t0)
+    return {
+        "roads": list(roads.values()),
+        "plan": {
+            "trip_id": "surgut-10-return-template",
+            "route_id": "surgut-10-return",
+            "city_id": "surgut",
+            "revision": PLAN_REVISION,
+            "road_ids": ret_road_ids,
+            "coordinates": p_ret.points,
+            "stops": stops_sched,
+        },
+        "placements": placements,
+    }
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--pbf", type=Path, default=Path("data/generated/sim-surgut-pack/data/surgut-source.osm.pbf"))
     parser.add_argument("--output", type=Path, default=Path("data/simulation/surgut-demo-input.json"))
     parser.add_argument("--meta", type=Path, default=Path("data/simulation/surgut-demo-meta.json"))
+    parser.add_argument("--return-template", type=Path, default=Path("data/simulation/surgut-return-template.json"))
     args = parser.parse_args()
 
     request, meta = build_surgut_demo(args.pbf)
     args.output.write_text(json.dumps(request, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     args.meta.write_text(json.dumps(meta, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    ret_tpl = build_surgut_return_template(args.pbf)
+    args.return_template.write_text(json.dumps(ret_tpl, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     print(json.dumps(meta, ensure_ascii=False, indent=2))
 
 

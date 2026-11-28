@@ -232,6 +232,38 @@ def drive(start: float, motion: Motion, disturbances: list[Event], executed: Spa
     return phases
 
 
+def _spatial_jam_spans(path: Path, disturbances: list[Event]) -> dict[int, list[tuple[float, float]]]:
+    spans_by_event: dict[int, list[tuple[float, float]]] = {}
+    for event in disturbances:
+        if event.kind == "traffic" and "road_ids" in event.parameters:
+            wanted = set(event.parameters["road_ids"])
+            merged: list[tuple[float, float]] = []
+            for road_id, s_lo, s_hi in path.road_spans:
+                if road_id not in wanted:
+                    continue
+                if merged and abs(s_lo - merged[-1][1]) <= 1e-6:
+                    merged[-1] = (merged[-1][0], s_hi)
+                else:
+                    merged.append((s_lo, s_hi))
+            spans_by_event[event.index] = merged
+    return spans_by_event
+
+
+def _time_to_reach_ds(ds: float, v: float, acc: float, max_dt: float) -> float | None:
+    if ds <= 1e-9:
+        return 0.0
+    disc = v * v + 2.0 * acc * ds
+    if disc < 0.0:
+        return None
+    denom = v + sqrt(disc)
+    if denom <= 1e-12:
+        return None
+    dt = (2.0 * ds) / denom
+    if dt <= max_dt + 1e-12:
+        return min(max_dt, dt)
+    return None
+
+
 def drive_smooth(start: float, motion: Motion, disturbances: list[Event], executed: Spans) -> list[Segment]:
     """Integrate sim-engine-2 leg motion using piecewise-constant-acceleration segments."""
     length = motion.path.length
@@ -239,6 +271,7 @@ def drive_smooth(start: float, motion: Motion, disturbances: list[Event], execut
     d = motion.decel
     kappa = 0.5 * (1.0 / a + 1.0 / d)
     v_cruise = motion.cruise
+    spatial_spans = _spatial_jam_spans(motion.path, disturbances)
     segments: list[Segment] = []
     t = start
     s = 0.0
@@ -246,7 +279,13 @@ def drive_smooth(start: float, motion: Motion, disturbances: list[Event], execut
 
     while length - s > 1e-9 or v > 1e-8:
         rem = max(0.0, length - s)
-        active = [event for event in disturbances if event.active(t)]
+        time_active = [event for event in disturbances if event.active(t)]
+        active = [
+            event
+            for event in time_active
+            if event.index not in spatial_spans
+            or any(lo - 1e-6 <= s < hi - 1e-6 for lo, hi in spatial_spans[event.index])
+        ]
         breakdowns = [event for event in active if event.kind == "breakdown"]
         cuts = [time for event in disturbances for time in (event.start, event.end) if time > t]
 
@@ -320,6 +359,20 @@ def drive_smooth(start: float, motion: Motion, disturbances: list[Event], execut
                 snap_v = 0.0
                 snap_stop = True
 
+        # Split at entry/exit of any time-active spatial road jam so deceleration & spans are exact.
+        snap_s: float | None = None
+        if dt > 0.0 and v >= 0.0:
+            for event in time_active:
+                for lo, hi in spatial_spans.get(event.index, ()):
+                    for boundary in (lo, hi):
+                        if s + 1e-7 < boundary < length - 1e-9:
+                            dt_cross = _time_to_reach_ds(boundary - s, v, acc, dt)
+                            if dt_cross is not None and 1e-11 < dt_cross < dt - 1e-11:
+                                dt = dt_cross
+                                snap_v = None
+                                snap_stop = False
+                                snap_s = boundary
+
         if dt <= 0.0:
             break
         end = t + dt
@@ -331,7 +384,7 @@ def drive_smooth(start: float, motion: Motion, disturbances: list[Event], execut
 
         segments.append(Segment(t, end, s, v, acc, motion.path))
         _record_executed(executed, applied, t, end)
-        s = min(length, s + v * dt + 0.5 * acc * dt * dt)
+        s = min(length, s + v * dt + 0.5 * acc * dt * dt) if snap_s is None else snap_s
         v = max(0.0, v + acc * dt) if snap_v is None else snap_v
         if snap_stop and abs(length - s) <= 1e-7:
             s = length
@@ -652,11 +705,12 @@ def run(request: JsonObject) -> JsonObject:
         vehicle = f"bus-{index % vehicle_count + 1:02d}"
         assignment[trip] = vehicle
         vehicles.setdefault(vehicle, []).append((plan, path, stops))
-    scenarios = read_events(config["scenario"], set(vehicles), assignment, seconds, allow_v2=is_v2)
+    scenarios = read_events(config["scenario"], set(vehicles), assignment, seconds, allow_v2=is_v2, valid_roads=set(roads))
 
     ground_truth = []
     packets = []
     global_configs = [event for event in scenarios.get("*", []) if event.kind in CONFIG_KINDS]
+    global_traffic = [event for event in scenarios.get("*", []) if event.kind == "traffic"]
     for vehicle, trips in vehicles.items():
         trips.sort(key=lambda trip: trip[2][0][0])
         ready, last_sample_us = 0.0, None
@@ -674,7 +728,9 @@ def run(request: JsonObject) -> JsonObject:
                     raise ValueError(f"Trip {trip} overlaps the schedule or starts away from the previous terminus")
             previous = path.nodes[path.length], stops[-1][1]
             vehicle_events = [event for event in scenarios[vehicle] if event.parameters.get("trip_id", trip) == trip]
-            events = [event for event in vehicle_events if event.kind not in CONFIG_KINDS]
+            events = [event for event in vehicle_events if event.kind not in CONFIG_KINDS] + [
+                event for event in global_traffic if event.parameters.get("trip_id", trip) == trip
+            ]
             config_events = global_configs + [event for event in vehicle_events if event.kind in CONFIG_KINDS]
             profiles = (
                 sorted((e for e in global_configs if e.kind == "telemetry_profile"), key=lambda e: e.index)
