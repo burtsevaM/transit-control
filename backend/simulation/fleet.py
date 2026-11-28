@@ -268,6 +268,14 @@ def _extract_placements_by_trip(request: JsonObject) -> dict[str, list[JsonObjec
     return by_trip
 
 
+def surgut_fleet_roads(demo_cartography: JsonObject, return_roads: list[JsonObject]) -> list[JsonObject]:
+    roads = {road["road_id"]: road for road in demo_cartography["roads"]}
+    for road in return_roads:
+        if roads.setdefault(road["road_id"], road) != road:
+            raise ValueError(f"Conflicting Surgut geometry for road {road['road_id']}")
+    return list(roads.values())
+
+
 def generate_surgut_fleet(
     *,
     vehicles: int,
@@ -281,12 +289,7 @@ def generate_surgut_fleet(
     """Generate a Surgut fleet SimulationInput covering both Route 10 (out+ret) and Route 2 loop."""
     demo = json.loads(demo_path.read_text(encoding="utf-8"))
     ret = json.loads(return_path.read_text(encoding="utf-8"))
-    cart = copy.deepcopy(demo["cartography"])
-    seen_roads = {r["road_id"] for r in cart["roads"]}
-    for road in ret["roads"]:
-        if road["road_id"] not in seen_roads:
-            cart["roads"].append(road)
-            seen_roads.add(road["road_id"])
+    cart = demo["cartography"] | {"roads": surgut_fleet_roads(demo["cartography"], ret["roads"])}
 
     by_trip = _extract_placements_by_trip(demo)
     r10_fwd = demo["plans"][0]
@@ -337,9 +340,6 @@ def generate_rnis_fleet(
             first_by_variant[vid] = plan
 
     if city == "priobie":
-        fwd = next(p for rid, p in first_by_variant.items() if "63c8eda0" in rid or len(p["stops"]) == 2 and p["road_ids"][0].endswith("111111111111") or p == req["plans"][0])
-        # Pick forward then reverse by road from_node/to_node connectivity.
-        rmap = {r["road_id"]: r for r in req["cartography"]["roads"]}
         fwd_list = list(first_by_variant.values())
         if len(fwd_list) == 2:
             p0, p1 = fwd_list[0], fwd_list[1]

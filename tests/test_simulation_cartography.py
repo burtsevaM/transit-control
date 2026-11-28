@@ -206,10 +206,14 @@ class SurgutCartographyLayerTest(unittest.TestCase):
         base = self.demo["cartography"]
         self.assertEqual(self.carto["city_id"], "surgut")
         self.assertEqual(self.carto["city_id"], base["city_id"])
-        self.assertEqual(self.carto["revision"], "surgut-demo-osm-20261128-1")
+        self.assertEqual(self.carto["revision"], "surgut-demo-osm-20261128-2")
         self.assertEqual(self.carto["revision"], base["revision"])
         self.assertEqual(self.carto["source"], base["source"])
-        self.assertEqual(self.carto["roads"], base["roads"])
+        returned = json.loads((ROOT / "data/simulation/surgut-return-template.json").read_text())
+        roads = {road["road_id"]: road for road in self.carto["roads"]}
+        for road in [*base["roads"], *returned["roads"]]:
+            self.assertEqual(roads[road["road_id"]], road)
+        self.assertLessEqual(set(returned["plan"]["road_ids"]), set(roads))
 
         buildings = self.carto["buildings"]
         self.assertGreater(len(buildings), 0)
@@ -241,7 +245,7 @@ class SurgutCartographyLayerTest(unittest.TestCase):
         self.assertEqual(self.report["building_count"], len(self.carto["buildings"]))
         self.assertEqual(sum(self.report["height_sources"].values()), len(self.carto["buildings"]))
         self.assertGreater(self.report["height_sources"]["tag:height"], 0)
-        self.assertGreater(self.report["height_sources"]["estimated:building:levels"], 0)
+        self.assertEqual(self.report["height_sources"].get("estimated:building:levels", 0), 0)
         self.assertGreater(self.report["multipolygon_inner_rings_omitted_count"], 0)
 
         road_ids = {road["road_id"] for road in self.carto["roads"]}
@@ -249,6 +253,8 @@ class SurgutCartographyLayerTest(unittest.TestCase):
             self.assertLessEqual(set(group), road_ids)
 
         stop_ids = {stop["stop_id"] for plan in self.demo["plans"] for stop in plan["stops"]}
+        returned = json.loads((ROOT / "data/simulation/surgut-return-template.json").read_text())
+        stop_ids.update(stop["stop_id"] for stop in returned["plan"]["stops"])
         for stop in self.report["key_stops_in_zones"]:
             self.assertIn(stop["stop_id"], stop_ids)
 

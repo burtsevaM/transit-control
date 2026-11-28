@@ -1,64 +1,11 @@
 {
-  "city_id": "surgut",
-  "revision": "surgut-demo-osm-20261128-1",
-  "source": "© OpenStreetMap contributors, ODbL 1.0 (https://www.openstreetmap.org/copyright)",
-  "source_pbf": "surgut-source.osm.pbf",
-  "osm_replication": "2026-11-27T21:21:21Z (seq 4020)",
-  "web_camera": [
-    73.4005,
-    61.2523
-  ],
-  "layer_file": "data/simulation/surgut-cartography.json",
-  "layer_byte_size": 705046,
-  "road_count": 212,
   "building_count": 861,
-  "buildings_bbox": [
-    73.3896204,
-    61.2405574,
-    73.4497172,
-    61.2601653
-  ],
-  "zones": [
-    {
-      "name": "web_camera",
-      "description": "WEB initial camera [73.4005, 61.2523] (Lenin Ave / 50 let VLKSM / Druzhby)",
-      "bbox": [
-        73.392,
-        61.247,
-        73.41,
-        61.258
-      ],
-      "building_count": 389
-    },
-    {
-      "name": "shared_jam_corridor",
-      "description": "Shared jam corridor (ul. 30 let Pobedy)",
-      "bbox": [
-        73.433,
-        61.253,
-        73.448,
-        61.259
-      ],
-      "building_count": 172
-    },
-    {
-      "name": "detour_corridor",
-      "description": "Detour corridor (Sibirskaya / Universitetskaya / Lenina)",
-      "bbox": [
-        73.403,
-        61.241,
-        73.414,
-        61.251
-      ],
-      "building_count": 351
-    }
-  ],
-  "levels_height_m": 3.0,
+  "levels_height_m": null,
   "include_building_parts": true,
   "height_sources": {
     "tag:height": 1,
-    "estimated:building:levels": 729,
-    "null": 131
+    "estimated:building:levels": 0,
+    "null": 860
   },
   "skipped_unclosed_ways_count": 0,
   "skipped_unclosed_ways": [],
@@ -124,6 +71,56 @@
     }
   ],
   "ignored_invalid_heights": [],
+  "city_id": "surgut",
+  "revision": "surgut-demo-osm-20261128-2",
+  "source": "© OpenStreetMap contributors, ODbL 1.0 (https://www.openstreetmap.org/copyright)",
+  "source_pbf": "surgut-source.osm.pbf",
+  "osm_replication": "2026-11-27T21:21:21Z (seq 4020)",
+  "web_camera": [
+    73.4005,
+    61.2523
+  ],
+  "layer_file": "surgut-cartography.json",
+  "layer_byte_size": 765955,
+  "road_count": 352,
+  "buildings_bbox": [
+    73.3896204,
+    61.2405574,
+    73.4497172,
+    61.2601653
+  ],
+  "zones": [
+    {
+      "name": "web_camera",
+      "bbox": [
+        73.392,
+        61.247,
+        73.41,
+        61.258
+      ],
+      "building_count": 389
+    },
+    {
+      "name": "shared_jam_corridor",
+      "bbox": [
+        73.433,
+        61.253,
+        73.448,
+        61.259
+      ],
+      "building_count": 172
+    },
+    {
+      "name": "detour_corridor",
+      "bbox": [
+        73.403,
+        61.241,
+        73.414,
+        61.251
+      ],
+      "building_count": 351
+    }
+  ],
   "key_road_ids": {
     "shared_jam_road_ids": [
       "osm:259701055:655142256:4827033600",
@@ -301,6 +298,17 @@
       ],
       "zones": [
         "shared_jam_corridor"
+      ]
+    },
+    {
+      "stop_id": "osm:node:3784605397",
+      "name": "проспект Ленина",
+      "position": [
+        73.4055941,
+        61.244553
+      ],
+      "zones": [
+        "detour_corridor"
       ]
     }
   ]

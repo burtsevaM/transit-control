@@ -75,7 +75,10 @@ def _project_stops_monotonic(path: SimPath, stops: list[JsonObject], road_id: st
     rows = []
     prev = -1e-6
     for idx, (stop, matches, limit) in enumerate(zip(stops, candidates, reversed(limits[1:]))):
-        err, dist = min((e, d) for e, d in matches if prev < d <= limit)
+        ordered = sorted((e, d) for e, d in matches if prev < d <= limit)
+        err, dist = ordered[0]
+        # Flag similarly close but distinct passages for review on loops/parallel streets.
+        alternatives = [round(d, 2) for e, d in ordered[1:] if e - err <= 2 and abs(d - dist) > STOP_SNAP_M]
         prev = dist
         snapped, _ = path.at(dist)
         rows.append({
@@ -89,15 +92,14 @@ def _project_stops_monotonic(path: SimPath, stops: list[JsonObject], road_id: st
             "road_position": [round(v, 8) for v in snapped],
             "offset_m": round(err, 2),
             "needs_placement": err > STOP_SNAP_M,
+            "ambiguous": bool(alternatives),
+            "alternate_along_route_m": sorted(set(alternatives)),
         })
     return rows
 
 
 def _osm_audit_for_stops(stops: list[JsonObject], pbf_path: Path) -> dict[int, JsonObject]:
     """Lazily audit stop positions against drivable OSM ways in a source PBF."""
-    if not pbf_path.exists():
-        return {}
-    import math
     import osmium as osm
 
     nodes: dict[int, list[float]] = {}
@@ -114,32 +116,28 @@ def _osm_audit_for_stops(stops: list[JsonObject], pbf_path: Path) -> dict[int, J
     out: dict[int, JsonObject] = {}
     for row in stops:
         pos = row["published_position"]
-        best_major = None
-        best_any = None
+        candidates = []
         for wid, tags, refs in ways:
-            pts = [nodes[r] for r in refs if r in nodes]
-            for a, b in zip(pts, pts[1:]):
-                if a == b:
+            closest = None
+            for u, v in zip(refs, refs[1:]):
+                a, b = nodes.get(u), nodes.get(v)
+                if a is None or b is None or a == b:
                     continue
                 _, err = project(pos, a, b)
-                east, north = vector(a, b)
-                pe, pn = vector(a, pos)
-                cross = east * pn - north * pe
-                side = "left" if cross > 0 else "right"
-                cand = (err, wid, tags.get("name", ""), tags.get("highway", ""), side)
-                if best_any is None or cand[0] < best_any[0]:
-                    best_any = cand
-                if tags.get("highway") != "service" and (best_major is None or cand[0] < best_major[0]):
-                    best_major = cand
-        chosen = best_major or best_any
-        if chosen:
+                if closest is None or err < closest[0]:
+                    east, north = vector(a, b)
+                    pe, pn = vector(a, pos)
+                    closest = err, "left" if east * pn - north * pe > 0 else "right"
+            if closest is not None:
+                candidates.append((closest[0], wid, tags.get("name", ""), tags["highway"], closest[1]))
+        roads = sorted([c for c in candidates if c[3] != "service"] or candidates)
+        if roads:
+            distance, way_id, name, highway, side = roads[0]
+            alternatives = [wid for err, wid, *_ in roads[1:] if err <= distance + 2]
             out[row["stop_index"]] = {
-                "osm_way_id": chosen[1],
-                "osm_name": chosen[2],
-                "osm_highway": chosen[3],
-                "osm_distance_m": round(chosen[0], 2),
-                "osm_side_of_way": chosen[4],
-                "ambiguous": False,
+                "osm_way_id": way_id, "osm_name": name, "osm_highway": highway,
+                "osm_distance_m": round(distance, 2), "osm_side_of_way": side,
+                "ambiguous": bool(alternatives), "alternative_way_ids": alternatives,
             }
     return out
 
@@ -216,6 +214,8 @@ def build_rnis_input(
     roads: list[JsonObject] = []
     variant_geom: dict[str, tuple[str, list[list[float]], list[JsonObject]]] = {}
     pbf_file = (pbf_dir / f"{city_id}-source.osm.pbf") if pbf_dir else None
+    if pbf_file is not None and not pbf_file.is_file():
+        raise FileNotFoundError(f"Missing OSM extract for audit: {pbf_file}")
 
     for rn, variant in selected:
         vid = variant["route_variant_id"]

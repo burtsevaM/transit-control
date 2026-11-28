@@ -7,12 +7,14 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from backend.simulation.engine import ENGINE_V2
+from backend.simulation.fleet import surgut_fleet_roads
+from data.simulation.osm_roads import extract_buildings
 from backend.simulation.geometry import STOP_SNAP_M, Path as SimPath, project, road_index, road_path, vector, vertices
 
 TZ_PLUS_5 = timezone(timedelta(hours=5))
 ATTRIBUTION = "© OpenStreetMap contributors, ODbL 1.0 (https://www.openstreetmap.org/copyright)"
-CART_REVISION = "surgut-demo-osm-20261128-1"
-PLAN_REVISION = "surgut-demo-schedule-1"
+CART_REVISION = "surgut-demo-osm-20261128-2"
+PLAN_REVISION = "surgut-demo-schedule-2"
 SURGUT_DEMO_CAMERA = [73.4005, 61.2523]
 
 # Key OSM references from surgut-source.osm.pbf (2026-11-27T21:21:21Z, seq 4020)
@@ -109,19 +111,67 @@ def _build_split_graph(ways: dict[int, tuple[list[int], dict[str, str]]]):
     return adj
 
 
-def _bfs(adj, src: int, dst: int, avoid_nodes: set[int] | None = None) -> list[tuple[int, int, int]]:
-    from collections import deque
-    q = deque([(src, [])])
-    seen = {src} | (avoid_nodes or set()) - {src, dst}
-    while q:
-        u, path = q.popleft()
-        if u == dst:
-            return path
-        for edge in adj[u]:
-            if edge[2] not in seen:
-                seen.add(edge[2])
-                q.append((edge[2], path + [edge]))
-    raise ValueError(f"No directed path from {src} to {dst}")
+def _turn_rules(restrictions):
+    rules = defaultdict(list)
+    for rel_id, tags, members in restrictions:
+        exceptions = {item.strip() for item in tags.get("except", "").split(";")}
+        kind = tags.get("restriction:bus") or tags.get("restriction:psv")
+        if not kind and exceptions & {"psv", "bus"}:
+            continue
+        kind = kind or tags.get("restriction:motor_vehicle") or tags.get("restriction")
+        if not kind:
+            continue
+        via = [ref for typ, ref, role in members if typ == "n" and role == "via"]
+        if len(via) != 1 or any(typ != "n" and role == "via" for typ, _, role in members):
+            raise ValueError(f"Unsupported via for turn restriction {rel_id} in the Surgut extract")
+        targets = {ref for typ, ref, role in members if typ == "w" and role == "to"}
+        for typ, ref, role in members:
+            if typ == "w" and role == "from":
+                rules[via[0], ref].append((kind, targets))
+    return rules
+
+
+def _turn_allowed(rules, incoming, outgoing):
+    if incoming is None:
+        return True
+    way, previous, junction = incoming
+    target, _, following = outgoing
+    only = []
+    for kind, targets in rules.get((junction, way), ()):
+        matches = target in targets
+        if way == target:
+            reversing = previous == following
+            matches = matches and (reversing if kind.endswith("u_turn") else not reversing)
+        if kind.startswith("no_") and matches:
+            return False
+        if kind.startswith("only_"):
+            only.append(matches)
+    return not only or any(only)
+
+
+def _check_turns(edges, rules):
+    for before, after in zip(edges, edges[1:]):
+        if before[2] != after[1] or not _turn_allowed(rules, before, after):
+            raise ValueError(f"Invalid turn at node {before[2]} from way {before[0]} to {after[0]}")
+
+
+def _bfs(adj, src, dst, *, rules, incoming=None):
+    # Each possible arrival at a junction permits a different set of onward turns.
+    queue = deque([(src, incoming)])
+    parent = {incoming: None}
+    while queue:
+        node, previous = queue.popleft()
+        if node == dst:
+            path = []
+            while previous != incoming:
+                path.append(previous)
+                previous = parent[previous]
+            return path[::-1]
+        for edge in adj[node]:
+            if edge not in parent and _turn_allowed(rules, previous, edge):
+                parent[edge] = previous
+                queue.append((edge[2], edge))
+    raise ValueError(f"No permitted bus path from {src} to {dst}")
 
 
 def _way_edge_coords(ways, nodes, wid: int, u: int, v: int) -> list[list[float]]:
@@ -134,6 +184,8 @@ def _way_edge_coords(ways, nodes, wid: int, u: int, v: int) -> list[list[float]]
         sub = seq[i:j + 1]
     elif oneway in {"yes", "1", "true", "-1"} and seq[0] == seq[-1]:
         sub = seq[i:-1] + seq[:j + 1]
+    elif oneway in {"yes", "1", "true", "-1"}:
+        raise ValueError(f"Way {wid} does not allow bus travel from {u} to {v}")
     else:
         sub = list(reversed(seq[j:i + 1]))
     return vertices([nodes[r][0] for r in sub])
@@ -229,7 +281,8 @@ def _schedule_stops(path: SimPath, stops: list[dict], start_dt: datetime, speed_
 
 
 def build_surgut_demo(pbf_path: Path) -> tuple[dict, dict]:
-    nodes, ways, rel10_members, _ = _load_osm(pbf_path)
+    nodes, ways, rel10_members, restrictions = _load_osm(pbf_path)
+    rules = _turn_rules(restrictions)
     adj = _build_split_graph(ways)
 
     # 1. Route 10 (18579777): split at 658397321 (detour start), 356621194 (DK Stroitel bypass start), 660546045 (University bypass end)
@@ -257,10 +310,10 @@ def build_surgut_demo(pbf_path: Path) -> tuple[dict, dict]:
     r10_idx_start = next(i for i, e in enumerate(r10_edges) if e[1] == 302919418)
     r10_idx_end = next(i for i, e in enumerate(r10_edges) if e[2] == 655083287)
     seg_30let_wb = r10_edges[r10_idx_start:r10_idx_end + 1]
-    seg_cam1 = _bfs(adj, 655083287, 773698877)
-    seg_cam2 = _bfs(adj, 773698877, 654043012)
-    seg_mira = _bfs(adj, 654043012, 302919427)
-    seg_eb = _bfs(adj, 302919427, 302919418)
+    seg_cam1 = _bfs(adj, 655083287, 773698877, rules=rules, incoming=seg_30let_wb[-1])
+    seg_cam2 = _bfs(adj, 773698877, 654043012, rules=rules, incoming=seg_cam1[-1])
+    seg_mira = _bfs(adj, 654043012, 302919427, rules=rules, incoming=seg_cam2[-1])
+    seg_eb = _bfs(adj, 302919427, 302919418, rules=rules, incoming=seg_mira[-1])
     r2_edges = seg_30let_wb + seg_cam1 + seg_cam2 + seg_mira + seg_eb
 
     # Verify r10 contains SHARED_JAM_CORRIDOR in exact same direction!
@@ -293,16 +346,18 @@ def build_surgut_demo(pbf_path: Path) -> tuple[dict, dict]:
     ]
 
     # Route 10 detour leg 10 (658397321 -> 1546703649 via Пролетарский/Университетская/Сибирская)
-    detour10_edges = _bfs(adj, 658397321, 1546703649, avoid_nodes={1661939101})
     # Ensure it actually goes via Пролетарский/Университетская (>200m off plan) — let's pick via 2401173413:
     detour10_edges = (
-        _bfs(adj, 658397321, 2401173413)
-        + _bfs(adj, 2401173413, 356621194)
+        _bfs(adj, 658397321, 2401173413, rules=rules)
+        + _bfs(adj, 2401173413, 356621194, rules=rules)
         + [(154653642, 356621194, 1546703649)]
     )
     # Route 2 detour near WEB camera (773698877 -> 654043012 via Дружбы / Студенческая, avoiding main seg_cam2 interior)
     druzhby_node = ways[62629509][0][0]
-    detour2_edges = _bfs(adj, 773698877, druzhby_node) + _bfs(adj, druzhby_node, 654043012)
+    detour2_edges = _bfs(adj, 773698877, druzhby_node, rules=rules) + _bfs(adj, druzhby_node, 654043012, rules=rules)
+
+    for itinerary in (r10_edges, r2_edges, BYPASS_GAZPROM_EDGES, detour10_edges, detour2_edges):
+        _check_turns(itinerary, rules)
 
     all_edges = {}
     for wid, u, v in r10_edges + r2_edges + BYPASS_GAZPROM_EDGES + detour10_edges + detour2_edges:
@@ -445,7 +500,8 @@ def build_surgut_demo(pbf_path: Path) -> tuple[dict, dict]:
 def build_surgut_return_template(pbf_path: Path) -> dict:
     """Build Route 10 return template (Университет -> п. Финский) for multi-turn fleet dispatch."""
     from math import hypot
-    nodes, ways, rel10_members, _ = _load_osm(pbf_path)
+    nodes, ways, rel10_members, restrictions = _load_osm(pbf_path)
+    rules = _turn_rules(restrictions)
     adj = _build_split_graph(ways)
     plats = [ref for t, ref, role in rel10_members if t == "n" and role.startswith(("platform", "stop"))][14:]
     adj_nodes = list(adj.keys())
@@ -458,7 +514,8 @@ def build_surgut_return_template(pbf_path: Path) -> dict:
     waypoints.extend([347329835, 10727828554])
     ret_edges = []
     for a, b in zip(waypoints, waypoints[1:]):
-        ret_edges.extend(_bfs(adj, a, b))
+        ret_edges.extend(_bfs(adj, a, b, rules=rules, incoming=ret_edges[-1] if ret_edges else None))
+    _check_turns(ret_edges, rules)
 
     roads = {}
     for wid, u, v in ret_edges:
@@ -494,12 +551,53 @@ def build_surgut_return_template(pbf_path: Path) -> dict:
     }
 
 
+DEMO_ZONES = {
+    "web_camera": [73.392, 61.247, 73.410, 61.258],
+    "shared_jam_corridor": [73.433, 61.253, 73.448, 61.259],
+    "detour_corridor": [73.403, 61.241, 73.414, 61.251],
+}
+
+
+def write_demo_map(pbf, request, meta, return_template, output, report):
+    buildings, audit = extract_buildings(pbf, bboxes=list(DEMO_ZONES.values()), levels_height_m=None)
+    cart = request["cartography"]
+    layer = cart | {"roads": surgut_fleet_roads(cart, return_template["roads"]), "buildings": buildings}
+    output.write_text(json.dumps(layer, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+
+    def inside(position, bbox):
+        lon, lat = position
+        return bbox[0] <= lon <= bbox[2] and bbox[1] <= lat <= bbox[3]
+
+    stops = {}
+    for plan in [*request["plans"], return_template["plan"]]:
+        for stop in plan["stops"]:
+            zones = [name for name, bbox in DEMO_ZONES.items() if inside(stop["position"], bbox)]
+            if zones:
+                stops[stop["stop_id"]] = {key: stop[key] for key in ("stop_id", "name", "position")} | {"zones": zones}
+    xs, ys = zip(*(pt for building in buildings for pt in building["outline"]))
+    audit.update({
+        "city_id": cart["city_id"], "revision": cart["revision"], "source": cart["source"],
+        "source_pbf": pbf.name, "osm_replication": meta["osm_replication"],
+        "web_camera": SURGUT_DEMO_CAMERA, "layer_file": output.name,
+        "layer_byte_size": output.stat().st_size, "road_count": len(layer["roads"]),
+        "buildings_bbox": [min(xs), min(ys), max(xs), max(ys)],
+        "zones": [{"name": name, "bbox": bbox,
+                   "building_count": sum(any(inside(pt, bbox) for pt in b["outline"]) for b in buildings)}
+                  for name, bbox in DEMO_ZONES.items()],
+        "key_road_ids": {k: v for k, v in meta.items() if k.endswith("_road_ids")},
+        "key_stops_in_zones": list(stops.values()),
+    })
+    report.write_text(json.dumps(audit, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--pbf", type=Path, default=Path("data/generated/sim-surgut-pack/data/surgut-source.osm.pbf"))
     parser.add_argument("--output", type=Path, default=Path("data/simulation/surgut-demo-input.json"))
     parser.add_argument("--meta", type=Path, default=Path("data/simulation/surgut-demo-meta.json"))
     parser.add_argument("--return-template", type=Path, default=Path("data/simulation/surgut-return-template.json"))
+    parser.add_argument("--map-output", type=Path, default=Path("data/simulation/surgut-cartography.json"))
+    parser.add_argument("--map-report", type=Path, default=Path("data/simulation/surgut-cartography-report.json"))
     args = parser.parse_args()
 
     request, meta = build_surgut_demo(args.pbf)
@@ -507,6 +605,7 @@ def main() -> None:
     args.meta.write_text(json.dumps(meta, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
     ret_tpl = build_surgut_return_template(args.pbf)
     args.return_template.write_text(json.dumps(ret_tpl, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    write_demo_map(args.pbf, request, meta, ret_tpl, args.map_output, args.map_report)
     print(json.dumps(meta, ensure_ascii=False, indent=2))
 
 

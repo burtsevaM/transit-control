@@ -97,6 +97,37 @@ def _synthetic_routes_json() -> dict:
 
 
 class RnisAndSurgutTest(unittest.TestCase):
+    def test_import_reports_two_plausible_passages_of_the_same_stop(self):
+        from backend.simulation.geometry import Path as RoutePath
+        from backend.simulation.rnis import _project_stops_monotonic
+
+        route = RoutePath([[0, 0], [0.002, 0], [0.002, 0.00005], [0, 0.00005], [0, 0.001]])
+        stops = [
+            {"stop_id": name, "name": name, "position": position}
+            for name, position in (("start", [0, 0]), ("middle", [0.001, 0.000025]), ("end", [0, 0.001]))
+        ]
+        start, middle, end = _project_stops_monotonic(route, stops, "road", 100)
+        self.assertFalse(start["ambiguous"])
+        self.assertFalse(end["ambiguous"])
+        self.assertTrue(middle["ambiguous"])
+        self.assertEqual(len(middle["alternate_along_route_m"]), 1)
+        passages = [middle["along_route_m"], *middle["alternate_along_route_m"]]
+        self.assertAlmostEqual(min(passages), 111.2, delta=0.1)
+        self.assertAlmostEqual(max(passages), 339.1, delta=0.2)
+
+    def test_return_path_remembers_incoming_turn_at_a_waypoint(self):
+        from data.simulation.prepare_surgut import _bfs, _turn_rules, _way_edge_coords
+        restrictions = [
+            (1, {"restriction": "only_straight_on"}, [("w", 10, "from"), ("n", 2, "via"), ("w", 30, "to")]),
+            (2, {"restriction": "no_u_turn"}, [("w", 30, "from"), ("n", 3, "via"), ("w", 30, "to")]),
+            (3, {"restriction": "no_left_turn", "except": "bus"}, [("w", 30, "from"), ("n", 3, "via"), ("w", 40, "to")]),
+        ]
+        edges = {2: [(20, 2, 4), (30, 2, 3)], 3: [(30, 3, 2), (40, 3, 4)]}
+        self.assertEqual(_bfs(edges, 2, 4, rules=_turn_rules(restrictions), incoming=(10, 1, 2)),
+                         [(30, 2, 3), (40, 3, 4)])
+        with self.assertRaisesRegex(ValueError, "does not allow"):
+            _way_edge_coords({20: ([2, 4], {"oneway": "yes"})}, {}, 20, 4, 2)
+
     def test_rnis_import_preserves_published_coords_and_rejects_bad_placement(self):
         with TemporaryDirectory() as tmp:
             routes_file = Path(tmp) / "routes.json"
