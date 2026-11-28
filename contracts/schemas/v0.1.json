@@ -1,0 +1,750 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$defs": {
+    "lineString": {
+      "type": "object",
+      "required": [
+        "type",
+        "coordinates"
+      ],
+      "properties": {
+        "type": {
+          "const": "LineString"
+        },
+        "coordinates": {
+          "type": "array",
+          "items": {
+            "type": "array",
+            "minItems": 2,
+            "maxItems": 2,
+            "prefixItems": [
+              {
+                "type": "number",
+                "minimum": -180,
+                "maximum": 180
+              },
+              {
+                "type": "number",
+                "minimum": -90,
+                "maximum": 90
+              }
+            ]
+          },
+          "minItems": 2
+        }
+      },
+      "additionalProperties": false
+    },
+    "route": {
+      "type": "object",
+      "required": [
+        "route_id",
+        "geometry",
+        "stops"
+      ],
+      "properties": {
+        "route_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "geometry": {
+          "$ref": "#/$defs/lineString"
+        },
+        "stops": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "stop_id",
+              "name",
+              "longitude",
+              "latitude"
+            ],
+            "properties": {
+              "stop_id": {
+                "type": "string",
+                "minLength": 1
+              },
+              "name": {
+                "type": "string",
+                "minLength": 1
+              },
+              "longitude": {
+                "type": "number",
+                "minimum": -180,
+                "maximum": 180
+              },
+              "latitude": {
+                "type": "number",
+                "minimum": -90,
+                "maximum": 90
+              }
+            },
+            "additionalProperties": false
+          },
+          "minItems": 2
+        }
+      },
+      "additionalProperties": false
+    },
+    "schedule": {
+      "type": "object",
+      "required": [
+        "trip_id",
+        "route_id",
+        "stops"
+      ],
+      "properties": {
+        "trip_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "route_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "stops": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "stop_id",
+              "arrival_at",
+              "departure_at"
+            ],
+            "properties": {
+              "stop_id": {
+                "type": "string",
+                "minLength": 1
+              },
+              "arrival_at": {
+                "type": "string",
+                "format": "date-time",
+                "pattern": "(?:Z|\\+00:00)$"
+              },
+              "departure_at": {
+                "type": "string",
+                "format": "date-time",
+                "pattern": "(?:Z|\\+00:00)$"
+              }
+            },
+            "additionalProperties": false
+          },
+          "minItems": 2
+        }
+      },
+      "additionalProperties": false
+    },
+    "telemetryPoint": {
+      "type": "object",
+      "required": [
+        "vehicle_id",
+        "trip_id",
+        "route_id",
+        "timestamp",
+        "longitude",
+        "latitude",
+        "speed_kmh",
+        "heading_deg"
+      ],
+      "properties": {
+        "vehicle_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "trip_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "route_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "timestamp": {
+          "type": "string",
+          "format": "date-time",
+          "pattern": "(?:Z|\\+00:00)$"
+        },
+        "longitude": {
+          "type": "number",
+          "minimum": -180,
+          "maximum": 180
+        },
+        "latitude": {
+          "type": "number",
+          "minimum": -90,
+          "maximum": 90
+        },
+        "speed_kmh": {
+          "type": "number",
+          "minimum": 0
+        },
+        "heading_deg": {
+          "anyOf": [
+            {
+              "type": "number",
+              "minimum": 0,
+              "exclusiveMaximum": 360
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
+      "additionalProperties": false
+    },
+    "telemetry": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/telemetryPoint"
+      },
+      "minItems": 0
+    },
+    "scenario": {
+      "type": "object",
+      "required": [
+        "scenario_id",
+        "route_id",
+        "start_at",
+        "vehicle_count",
+        "seed",
+        "gps_interval_sec",
+        "events"
+      ],
+      "properties": {
+        "scenario_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "route_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "start_at": {
+          "type": "string",
+          "format": "date-time",
+          "pattern": "(?:Z|\\+00:00)$"
+        },
+        "vehicle_count": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "seed": {
+          "type": "integer"
+        },
+        "gps_interval_sec": {
+          "type": "number",
+          "exclusiveMinimum": 0
+        },
+        "events": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "type",
+              "vehicle_id",
+              "start_offset_sec"
+            ],
+            "properties": {
+              "type": {
+                "enum": [
+                  "early",
+                  "late",
+                  "traffic",
+                  "gps_noise",
+                  "gps_outlier",
+                  "gps_loss",
+                  "route_deviation"
+                ]
+              },
+              "vehicle_id": {
+                "type": "string",
+                "minLength": 1
+              },
+              "start_offset_sec": {
+                "type": "number",
+                "minimum": 0
+              },
+              "duration_sec": {
+                "type": "number",
+                "exclusiveMinimum": 0
+              },
+              "deviation_path_id": {
+                "type": "string",
+                "minLength": 1
+              },
+              "offset_sec": {
+                "type": "number"
+              },
+              "error_m": {
+                "type": "number",
+                "minimum": 0
+              }
+            },
+            "additionalProperties": false,
+            "allOf": [
+              {
+                "if": {
+                  "properties": {
+                    "type": {
+                      "const": "route_deviation"
+                    }
+                  }
+                },
+                "then": {
+                  "required": [
+                    "deviation_path_id"
+                  ]
+                }
+              },
+              {
+                "if": {
+                  "properties": {
+                    "type": {
+                      "const": "gps_loss"
+                    }
+                  }
+                },
+                "then": {
+                  "required": [
+                    "duration_sec"
+                  ]
+                }
+              },
+              {
+                "if": {
+                  "properties": {
+                    "type": {
+                      "const": "gps_outlier"
+                    }
+                  }
+                },
+                "then": {
+                  "required": [
+                    "error_m"
+                  ]
+                }
+              },
+              {
+                "if": {
+                  "properties": {
+                    "type": {
+                      "const": "gps_noise"
+                    }
+                  }
+                },
+                "then": {
+                  "required": [
+                    "error_m"
+                  ]
+                }
+              },
+              {
+                "if": {
+                  "properties": {
+                    "type": {
+                      "const": "early"
+                    }
+                  }
+                },
+                "then": {
+                  "required": [
+                    "offset_sec"
+                  ]
+                }
+              },
+              {
+                "if": {
+                  "properties": {
+                    "type": {
+                      "const": "late"
+                    }
+                  }
+                },
+                "then": {
+                  "required": [
+                    "offset_sec"
+                  ]
+                }
+              },
+              {
+                "if": {
+                  "properties": {
+                    "type": {
+                      "const": "traffic"
+                    }
+                  }
+                },
+                "then": {
+                  "required": [
+                    "duration_sec"
+                  ]
+                }
+              }
+            ]
+          },
+          "minItems": 0
+        }
+      },
+      "additionalProperties": false
+    },
+    "processedTrack": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "vehicle_id",
+          "trip_id",
+          "route_id",
+          "timestamp",
+          "quality"
+        ],
+        "properties": {
+          "vehicle_id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "trip_id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "route_id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "timestamp": {
+            "type": "string",
+            "format": "date-time",
+            "pattern": "(?:Z|\\+00:00)$"
+          },
+          "raw_timestamp": {
+            "type": "string",
+            "format": "date-time",
+            "pattern": "(?:Z|\\+00:00)$"
+          },
+          "latitude": {
+            "type": "number",
+            "minimum": -90,
+            "maximum": 90
+          },
+          "longitude": {
+            "type": "number",
+            "minimum": -180,
+            "maximum": 180
+          },
+          "quality": {
+            "enum": [
+              "observed",
+              "filtered",
+              "interpolated",
+              "unknown"
+            ]
+          }
+        },
+        "additionalProperties": false,
+        "allOf": [
+          {
+            "if": {
+              "properties": {
+                "quality": {
+                  "const": "unknown"
+                }
+              }
+            },
+            "then": {
+              "not": {
+                "anyOf": [
+                  {
+                    "required": [
+                      "latitude"
+                    ]
+                  },
+                  {
+                    "required": [
+                      "longitude"
+                    ]
+                  }
+                ]
+              }
+            },
+            "else": {
+              "required": [
+                "latitude",
+                "longitude"
+              ],
+              "if": {
+                "properties": {
+                  "quality": {
+                    "enum": [
+                      "observed",
+                      "filtered"
+                    ]
+                  }
+                }
+              },
+              "then": {
+                "required": [
+                  "raw_timestamp"
+                ]
+              }
+            }
+          }
+        ]
+      },
+      "minItems": 0
+    },
+    "detectedEvents": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": [
+          "event_id",
+          "trip_id",
+          "type",
+          "start_at",
+          "end_at",
+          "duration_sec",
+          "max_distance_m",
+          "route_segment_index",
+          "geometry"
+        ],
+        "properties": {
+          "event_id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "trip_id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "type": {
+            "const": "route_deviation"
+          },
+          "start_at": {
+            "type": "string",
+            "format": "date-time",
+            "pattern": "(?:Z|\\+00:00)$"
+          },
+          "end_at": {
+            "type": "string",
+            "format": "date-time",
+            "pattern": "(?:Z|\\+00:00)$"
+          },
+          "duration_sec": {
+            "type": "number",
+            "exclusiveMinimum": 0
+          },
+          "max_distance_m": {
+            "type": "number",
+            "minimum": 0
+          },
+          "route_segment_index": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "geometry": {
+            "$ref": "#/$defs/lineString"
+          }
+        },
+        "additionalProperties": false
+      },
+      "minItems": 0
+    },
+    "tripReport": {
+      "type": "object",
+      "required": [
+        "vehicle_id",
+        "trip_id",
+        "route_id",
+        "stop_times",
+        "stop_coverage",
+        "events",
+        "verdict",
+        "reasons",
+        "observation_quality",
+        "rule_version"
+      ],
+      "properties": {
+        "vehicle_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "trip_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "route_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "stop_times": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "stop_id",
+              "planned_at",
+              "actual_at"
+            ],
+            "properties": {
+              "stop_id": {
+                "type": "string",
+                "minLength": 1
+              },
+              "planned_at": {
+                "type": "string",
+                "format": "date-time",
+                "pattern": "(?:Z|\\+00:00)$"
+              },
+              "actual_at": {
+                "anyOf": [
+                  {
+                    "type": "string",
+                    "format": "date-time",
+                    "pattern": "(?:Z|\\+00:00)$"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            },
+            "additionalProperties": false
+          },
+          "minItems": 2
+        },
+        "stop_coverage": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "events": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "minItems": 0
+        },
+        "verdict": {
+          "enum": [
+            "pass",
+            "fail"
+          ]
+        },
+        "reasons": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "minItems": 1
+        },
+        "observation_quality": {
+          "enum": [
+            "sufficient",
+            "insufficient"
+          ]
+        },
+        "rule_version": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "additionalProperties": false
+    },
+    "groundTruth": {
+      "type": "object",
+      "required": [
+        "trip_id",
+        "seed",
+        "true_track",
+        "events",
+        "reference_verdict"
+      ],
+      "properties": {
+        "trip_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "seed": {
+          "type": "integer"
+        },
+        "true_track": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "timestamp",
+              "longitude",
+              "latitude"
+            ],
+            "properties": {
+              "timestamp": {
+                "type": "string",
+                "format": "date-time",
+                "pattern": "(?:Z|\\+00:00)$"
+              },
+              "longitude": {
+                "type": "number",
+                "minimum": -180,
+                "maximum": 180
+              },
+              "latitude": {
+                "type": "number",
+                "minimum": -90,
+                "maximum": 90
+              }
+            },
+            "additionalProperties": false
+          },
+          "minItems": 1
+        },
+        "events": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "type",
+              "start_at",
+              "end_at"
+            ],
+            "properties": {
+              "type": {
+                "enum": [
+                  "early",
+                  "late",
+                  "traffic",
+                  "gps_noise",
+                  "gps_outlier",
+                  "gps_loss",
+                  "route_deviation"
+                ]
+              },
+              "start_at": {
+                "type": "string",
+                "format": "date-time",
+                "pattern": "(?:Z|\\+00:00)$"
+              },
+              "end_at": {
+                "type": "string",
+                "format": "date-time",
+                "pattern": "(?:Z|\\+00:00)$"
+              }
+            },
+            "additionalProperties": false
+          },
+          "minItems": 0
+        },
+        "reference_verdict": {
+          "enum": [
+            "pass",
+            "fail"
+          ]
+        }
+      },
+      "additionalProperties": false
+    }
+  }
+}

@@ -1,0 +1,17 @@
+{
+  "scenario_id": "DEMO-01",
+  "route_id": "ROUTE-01",
+  "start_at": "2026-11-28T06:00:00Z",
+  "vehicle_count": 1,
+  "seed": 7,
+  "gps_interval_sec": 20,
+  "events": [
+    {
+      "type": "route_deviation",
+      "vehicle_id": "BUS-01",
+      "start_offset_sec": 38,
+      "duration_sec": 40,
+      "deviation_path_id": "DETOUR-01"
+    }
+  ]
+}

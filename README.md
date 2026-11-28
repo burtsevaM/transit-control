@@ -31,7 +31,10 @@
 Из корня репозитория, на Python 3.12 или новее:
 
 ```bash
-python3 -m unittest discover -s tests -v
+python3 -m venv .venv
+source .venv/bin/activate
+python -m pip install -r requirements-test.txt
+python -m unittest discover -s tests -v
 ```
 
 GitHub Actions запускает эти же проверки в PR. Примеры можно использовать в макете карты и локальных тестах модулей.

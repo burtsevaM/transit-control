@@ -1,0 +1,19 @@
+[
+  {
+    "vehicle_id": "BUS-01",
+    "trip_id": "TRIP-01",
+    "route_id": "ROUTE-01",
+    "timestamp": "2026-11-28T06:00:00Z",
+    "raw_timestamp": "2026-11-28T06:00:00Z",
+    "longitude": 73.3900,
+    "latitude": 61.2500,
+    "quality": "observed"
+  },
+  {
+    "vehicle_id": "BUS-01",
+    "trip_id": "TRIP-01",
+    "route_id": "ROUTE-01",
+    "timestamp": "2026-11-28T06:00:20Z",
+    "quality": "unknown"
+  }
+]
