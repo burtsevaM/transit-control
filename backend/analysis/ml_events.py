@@ -71,3 +71,21 @@ def assemble_scored_events(
         _EVENT.validate(event)
         events.append(event)
     return events
+
+
+
+def scored_result(
+    request: JsonObject, features: JsonObject, probabilities, metadata: JsonObject, input_sha256: str,
+    *, nominal_sim_accuracy: bool,
+) -> JsonObject:
+    """Keep the saved-input prediction format identical for both offline models."""
+    scores = [key | {"score": float(score)} for key, score in zip(features["row_keys"], probabilities, strict=True)]
+    events = assemble_scored_events(
+        request, {row["observation_id"]: row["score"] for row in scores}, metadata["threshold"],
+        nominal_sim_accuracy=nominal_sim_accuracy,
+    )
+    return {
+        "mode": "computed", "method_revision": metadata["method_revision"], "model_sha256": metadata["model_sha256"],
+        "input_sha256": input_sha256, "threshold": metadata["threshold"],
+        "nominal_sim_accuracy": nominal_sim_accuracy, "scores": scores, "events": events, "gaps": features["gaps"],
+    }
