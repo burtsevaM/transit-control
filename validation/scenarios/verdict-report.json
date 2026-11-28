@@ -1,0 +1,82 @@
+{
+  "case_id": "verdict-report",
+  "off_plan_stop": {
+    "latitude_offset_deg": 0.0045,
+    "statuses": ["visited", "unknown"],
+    "deltas_s": [0, null],
+    "confirmed_count": 1,
+    "data_quality": "partial",
+    "verdict": "fail",
+    "event_count": 1,
+    "reason": "зона остановки не пересекает плановую линию"
+  },
+  "saved_stop_reasons": {
+    "unresolved_stop_placement": "не удалось однозначно привязать остановку к плановой линии",
+    "ambiguous_stop_match": "по GPS нельзя однозначно определить, какая остановка пройдена",
+    "unresolved_observation_progress": "не удалось однозначно привязать GPS-отметки к маршруту",
+    "conflicting_visit_order": "порядок посещений по GPS расходится с планом",
+    "insufficient_visit_points": "недостаточно данных GPS для подтверждения посещения",
+    "legacy_unknown_code": "посещение не удалось подтвердить",
+    "reason_omitted": "посещение не удалось подтвердить"
+  },
+  "route_reasons": {
+    "long_gap": "Часть маршрута не удалось проверить из-за разрыва GPS.",
+    "implausible_transition": "Часть маршрута не удалось проверить из-за неправдоподобного перехода между GPS-отметками.",
+    "no_usable_observations": "Для проверки маршрута нет пригодных GPS-измерений.",
+    "accuracy_unreported": "Проверка коридора маршрута ограничена из-за неизвестной точности GPS.",
+    "accuracy_overlaps_corridor": "Погрешность GPS-измерений перекрывает границу коридора и ограничивает проверку маршрута."
+  },
+  "detour_with_later_gap": {
+    "removed_observation_ids": ["follow-360", "follow-480"],
+    "terminal_delay_s": 10,
+    "statuses": ["visited", "visited"],
+    "deltas_s": [0, 30],
+    "confirmed_count": 2,
+    "data_quality": "partial",
+    "verdict": "pass",
+    "event_count": 1,
+    "reason": "Часть маршрута не удалось проверить из-за разрыва GPS.",
+    "gap": {"start_at": "2026-11-28T08:00:40+00:00", "end_at": "2026-11-28T08:01:20+00:00", "quality": "unknown", "reason": "long_gap"}
+  },
+  "surgut": {
+    "trip_id": "surgut-01",
+    "seed": 42,
+    "model_start_at": "2026-11-28T07:50:00Z",
+    "known_accuracy_effect": {
+      "kind": "gps_noise",
+      "vehicle_id": "bus-01",
+      "start_at": "2026-11-28T07:50:00Z",
+      "end_at": "2026-11-28T08:30:00Z",
+      "parameters": {"sigma_m": 0}
+    },
+    "gap": {"start_at": "2026-11-28T08:00:40+00:00", "end_at": "2026-11-28T08:01:30+00:00", "quality": "unknown", "reason": "long_gap"},
+    "expected_assessment": {"statuses": ["visited", "visited", "visited"], "verdict": "pass", "confirmed_count": 3},
+    "cases": [
+      {
+        "id": "saved", "removed_effects": [], "known_accuracy": false, "has_gap": true,
+        "data_quality": "partial", "physical_event_count": 1, "event_count": 0, "deltas_s": [0, 86, 80],
+        "route_limits": ["long_gap", "accuracy_unreported"]
+      },
+      {
+        "id": "detour_with_gap", "removed_effects": [], "known_accuracy": true, "has_gap": true,
+        "data_quality": "partial", "physical_event_count": 1, "event_count": 0, "deltas_s": [0, 86, 80],
+        "route_limits": ["long_gap"]
+      },
+      {
+        "id": "detour_without_accuracy", "removed_effects": ["gps_loss"], "known_accuracy": false, "has_gap": false,
+        "data_quality": "sufficient", "physical_event_count": 1, "event_count": 0, "deltas_s": [0, 86, 80],
+        "route_limits": ["accuracy_unreported"]
+      },
+      {
+        "id": "visible_detour", "removed_effects": ["gps_loss"], "known_accuracy": true, "has_gap": false,
+        "data_quality": "sufficient", "physical_event_count": 1, "event_count": 1, "deltas_s": [0, 86, 80],
+        "route_limits": []
+      },
+      {
+        "id": "on_route", "removed_effects": ["gps_loss", "route_deviation"], "known_accuracy": true, "has_gap": false,
+        "data_quality": "sufficient", "physical_event_count": 0, "event_count": 0, "deltas_s": [10, -4, -10],
+        "route_limits": []
+      }
+    ]
+  }
+}
