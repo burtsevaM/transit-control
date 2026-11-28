@@ -1,9 +1,13 @@
-# Exact versions for the Python 3.12 contract checks.
+# Exact versions for the Python 3.12 contract and MATH checks.
 attrs==26.1.0
+certifi==2026.11.20
 jsonschema==4.26.0
 jsonschema-specifications==2025.9.1
+numpy==2.5.5
+pyproj==3.8.0
 referencing==0.37.0
 rfc3339-validator==0.1.4
 rpds-py==2026.9.1
+shapely==2.2.0
 six==1.17.0
 typing_extensions==4.16.0
