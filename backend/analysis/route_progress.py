@@ -53,18 +53,7 @@ def analyze_route_progress(
 
     result = detect_route_deviations(request, **(deviation_settings or {}))
     plan = request["plan"]
-    line, projection = _project_route(plan["coordinates"])
-
-    def project(position):
-        return Point(projection.transform(*position, errcheck=True))
-
-    segments = []
-    progress = 0.0
-    for index, pair in enumerate(pairwise(line.coords)):
-        segment = LineString(pair)
-        if segment.length:
-            segments.append((index, progress, segment))
-            progress += segment.length
+    segments, project = _metric_segments(plan["coordinates"])
 
     speed = result["settings"]["gps_settings"]["max_speed_kmh"] / 3.6
     gap_ends = {gap["end_at"] for gap in result["gaps"]}
@@ -100,6 +89,22 @@ def analyze_route_progress(
         "events": _merge_events(plan, result["events"], cut_events, fixes),
         "diagnostics": result["diagnostics"] | {"shortcuts": shortcuts},
     }
+
+
+def _metric_segments(coordinates):
+    line, projection = _project_route(coordinates)
+
+    def project(position):
+        return Point(projection.transform(*position, errcheck=True))
+
+    segments = []
+    progress = 0.0
+    for index, pair in enumerate(pairwise(line.coords)):
+        segment = LineString(pair)
+        if segment.length:
+            segments.append((index, progress, segment))
+            progress += segment.length
+    return segments, project
 
 
 def _projections(segments, point, radius):
