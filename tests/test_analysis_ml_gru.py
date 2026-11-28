@@ -76,6 +76,32 @@ class GRUExperimentTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "checksum mismatch"):
             predict(repeat, self.input_path)
 
+    def test_heldout_package_passes_independent_qa_and_replays(self):
+        from backend.analysis.ml_compare import compare
+        from backend.analysis.ml_heldout import export_predictions
+
+        first, second = self.root / "heldout", self.root / "heldout-repeat"
+        export_predictions(self.corpus, self.rf, self.gru, first)
+        export_predictions(self.corpus, self.rf, self.gru, second)
+        for path in first.rglob("*.json"):
+            self.assertEqual(path.read_bytes(), (second / path.relative_to(first)).read_bytes())
+        report = compare(first / "predictions", first / "qa-inputs")
+        baseline = report["summary"]["all"]["math"]
+        self.assertEqual((baseline["trips"], baseline["physical_events"], baseline["tp"], baseline["fn"]), (9, 5, 2, 0))
+        self.assertEqual((baseline["partial_matched"], baseline["partial_unmatched"], baseline["hidden"]), (1, 1, 1))
+        self.assertEqual(report["summary"]["shortcut"]["math"]["tp"], 1)
+        drift = next(row for row in report["trips"] if row["variant"] == "gps-drift")
+        self.assertEqual(drift["methods"]["math"]["false_positives"], [])
+        exported = load(first / "predictions/hairpin-detour/analysis-input.json")
+        original = load(self.corpus.parent / "hairpin/detour/trip-01/analysis-input.json")
+        self.assertEqual(exported, original)
+        self.assertTrue(all(row["accuracy_m"] is None for row in exported["observations"]))
+
+        path = first / "predictions/hairpin-detour/results.json"
+        path.write_bytes(path.read_bytes() + b" ")
+        with self.assertRaisesRegex(ValueError, "checksum mismatch"):
+            compare(first / "predictions", first / "qa-inputs")
+
     def test_disputed_rows_and_padding_have_no_loss_or_target_gradient(self):
         from backend.analysis.ml_features import COLUMNS, FEATURE_REVISION
 
