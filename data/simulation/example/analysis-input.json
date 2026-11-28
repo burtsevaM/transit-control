@@ -1,0 +1,288 @@
+{
+  "plan": {
+    "trip_id": "surgut-01",
+    "route_id": "surgut-outbound",
+    "city_id": "surgut",
+    "revision": "surgut-example-schedule-1",
+    "road_ids": [
+      "osm:490521450:392537547:4827052737",
+      "osm:34229979:4827052737:392539503",
+      "osm:34229979:392539503:2690932032",
+      "osm:490521449:2690932032:353789577",
+      "osm:1347739771:353789577:2337096918",
+      "osm:526073793:2337096918:353789575",
+      "osm:51266240:353789575:1125725625"
+    ],
+    "coordinates": [
+      [73.4162093, 61.2514549],
+      [73.4161341, 61.251578],
+      [73.4161125, 61.2516067],
+      [73.4154753, 61.2523767],
+      [73.4151011, 61.2528289],
+      [73.4150524, 61.2528878],
+      [73.414389, 61.2536894],
+      [73.4142723, 61.2538304],
+      [73.414232, 61.2538791],
+      [73.41385, 61.2543407],
+      [73.4135139, 61.2547468],
+      [73.4134837, 61.2547833],
+      [73.4133164, 61.2549622],
+      [73.4132367, 61.2550108],
+      [73.4131706, 61.2550583],
+      [73.4131054, 61.2551362],
+      [73.4137843, 61.2552634],
+      [73.4138251, 61.255271],
+      [73.4147721, 61.2554559],
+      [73.4153672, 61.2555138],
+      [73.4155692, 61.2555337],
+      [73.4157394, 61.2555361],
+      [73.41587, 61.2555257],
+      [73.4160505, 61.2554864]
+    ],
+    "stops": [
+      {
+        "stop_id": "392537547",
+        "name": "30 лет Победы",
+        "position": [73.4162093, 61.2514549],
+        "arrival_at": "2026-11-28T08:00:00Z",
+        "departure_at": "2026-11-28T08:00:10Z"
+      },
+      {
+        "stop_id": "353789575",
+        "name": "50 лет ВЛКСМ",
+        "position": [73.4147721, 61.2554559],
+        "arrival_at": "2026-11-28T08:01:44Z",
+        "departure_at": "2026-11-28T08:01:54Z"
+      },
+      {
+        "stop_id": "1125725625",
+        "name": "50 лет ВЛКСМ (восток)",
+        "position": [73.4160505, 61.2554864],
+        "arrival_at": "2026-11-28T08:02:30Z",
+        "departure_at": "2026-11-28T08:02:40Z"
+      }
+    ]
+  },
+  "observations": [
+    {
+      "observation_id": "surgut-01:60",
+      "vehicle_id": "bus-01",
+      "trip_id": "surgut-01",
+      "measured_at": "2026-11-28T08:00:00Z",
+      "position": [73.4162093, 61.2514549],
+      "speed_kmh": 0.0,
+      "heading_deg": null,
+      "accuracy_m": null
+    },
+    {
+      "observation_id": "surgut-01:60",
+      "vehicle_id": "bus-01",
+      "trip_id": "surgut-01",
+      "measured_at": "2026-11-28T08:00:00Z",
+      "position": [73.4162093, 61.2514549],
+      "speed_kmh": 0.0,
+      "heading_deg": null,
+      "accuracy_m": null
+    },
+    {
+      "observation_id": "surgut-01:61",
+      "vehicle_id": "bus-01",
+      "trip_id": "surgut-01",
+      "measured_at": "2026-11-28T08:00:10Z",
+      "position": [73.4162093, 61.2514549],
+      "speed_kmh": 0.0,
+      "heading_deg": null,
+      "accuracy_m": null
+    },
+    {
+      "observation_id": "surgut-01:63",
+      "vehicle_id": "bus-01",
+      "trip_id": "surgut-01",
+      "measured_at": "2026-11-28T08:00:30Z",
+      "position": [73.41439492, 61.25112522],
+      "speed_kmh": 22.047371,
+      "heading_deg": 249.177702,
+      "accuracy_m": null
+    },
+    {
+      "observation_id": "surgut-01:64",
+      "vehicle_id": "bus-01",
+      "trip_id": "surgut-01",
+      "measured_at": "2026-11-28T08:00:40Z",
+      "position": [73.41332647, 61.2509271],
+      "speed_kmh": 22.047371,
+      "heading_deg": 248.885729,
+      "accuracy_m": null
+    },
+    {
+      "observation_id": "surgut-01:62",
+      "vehicle_id": "bus-01",
+      "trip_id": "surgut-01",
+      "measured_at": "2026-11-28T08:00:20Z",
+      "position": [73.41546853, 61.25131679],
+      "speed_kmh": 22.047371,
+      "heading_deg": 248.812309,
+      "accuracy_m": null
+    },
+    {
+      "observation_id": "surgut-01:69",
+      "vehicle_id": "bus-01",
+      "trip_id": "surgut-01",
+      "measured_at": "2026-11-28T08:01:30Z",
+      "position": [73.41088222, 61.25207903],
+      "speed_kmh": 22.047371,
+      "heading_deg": 68.551144,
+      "accuracy_m": null
+    },
+    {
+      "observation_id": "surgut-01:70",
+      "vehicle_id": "bus-01",
+      "trip_id": "surgut-01",
+      "measured_at": "2026-11-28T08:01:40Z",
+      "position": [73.41193637, 61.25229399],
+      "speed_kmh": 22.047371,
+      "heading_deg": 65.78138,
+      "accuracy_m": null
+    },
+    {
+      "observation_id": "surgut-01:71",
+      "vehicle_id": "bus-01",
+      "trip_id": "surgut-01",
+      "measured_at": "2026-11-28T08:01:50Z",
+      "position": [73.41299484, 61.25250382],
+      "speed_kmh": 22.047371,
+      "heading_deg": 68.612503,
+      "accuracy_m": null
+    },
+    {
+      "observation_id": "surgut-01:72",
+      "vehicle_id": "bus-01",
+      "trip_id": "surgut-01",
+      "measured_at": "2026-11-28T08:02:00Z",
+      "position": [73.41406114, 61.25270467],
+      "speed_kmh": 22.047371,
+      "heading_deg": 68.612503,
+      "accuracy_m": null
+    },
+    {
+      "observation_id": "surgut-01:73",
+      "vehicle_id": "bus-01",
+      "trip_id": "surgut-01",
+      "measured_at": "2026-11-28T08:02:10Z",
+      "position": [73.4150216, 61.25292502],
+      "speed_kmh": 22.047371,
+      "heading_deg": 338.296348,
+      "accuracy_m": null
+    },
+    {
+      "observation_id": "surgut-01:74",
+      "vehicle_id": "bus-01",
+      "trip_id": "surgut-01",
+      "measured_at": "2026-11-28T08:02:20Z",
+      "position": [73.4145981, 61.25343674],
+      "speed_kmh": 22.047371,
+      "heading_deg": 338.296348,
+      "accuracy_m": null
+    },
+    {
+      "observation_id": "surgut-01:75",
+      "vehicle_id": "bus-01",
+      "trip_id": "surgut-01",
+      "measured_at": "2026-11-28T08:02:30Z",
+      "position": [73.41417459, 61.25394847],
+      "speed_kmh": 22.047371,
+      "heading_deg": 338.297778,
+      "accuracy_m": null
+    },
+    {
+      "observation_id": "surgut-01:76",
+      "vehicle_id": "bus-01",
+      "trip_id": "surgut-01",
+      "measured_at": "2026-11-28T08:02:40Z",
+      "position": [73.4137511, 61.2544602],
+      "speed_kmh": 22.047371,
+      "heading_deg": 338.296329,
+      "accuracy_m": null
+    },
+    {
+      "observation_id": "surgut-01:77",
+      "vehicle_id": "bus-01",
+      "trip_id": "surgut-01",
+      "measured_at": "2026-11-28T08:02:50Z",
+      "position": [73.41330757, 61.25496758],
+      "speed_kmh": 22.047371,
+      "heading_deg": 321.738679,
+      "accuracy_m": null
+    },
+    {
+      "observation_id": "surgut-01:78",
+      "vehicle_id": "bus-01",
+      "trip_id": "surgut-01",
+      "measured_at": "2026-11-28T08:03:00Z",
+      "position": [73.41379245, 61.25526492],
+      "speed_kmh": 22.047371,
+      "heading_deg": 68.826669,
+      "accuracy_m": null
+    },
+    {
+      "observation_id": "surgut-01:79",
+      "vehicle_id": "bus-01",
+      "trip_id": "surgut-01",
+      "measured_at": "2026-11-28T08:03:10Z",
+      "position": [73.41472658, 61.25544701],
+      "speed_kmh": 8.251668,
+      "heading_deg": 67.902844,
+      "accuracy_m": null
+    },
+    {
+      "observation_id": "surgut-01:80",
+      "vehicle_id": "bus-01",
+      "trip_id": "surgut-01",
+      "measured_at": "2026-11-28T08:03:20Z",
+      "position": [73.4147721, 61.2554559],
+      "speed_kmh": 0.0,
+      "heading_deg": null,
+      "accuracy_m": null
+    },
+    {
+      "observation_id": "surgut-01:81",
+      "vehicle_id": "bus-01",
+      "trip_id": "surgut-01",
+      "measured_at": "2026-11-28T08:03:30Z",
+      "position": [73.4150254, 61.25548054],
+      "speed_kmh": 7.45624,
+      "heading_deg": 78.562551,
+      "accuracy_m": null
+    },
+    {
+      "observation_id": "surgut-01:82",
+      "vehicle_id": "bus-01",
+      "trip_id": "surgut-01",
+      "measured_at": "2026-11-28T08:03:40Z",
+      "position": [73.41540501, 61.25551753],
+      "speed_kmh": 7.45624,
+      "heading_deg": 78.422937,
+      "accuracy_m": null
+    },
+    {
+      "observation_id": "surgut-01:83",
+      "vehicle_id": "bus-01",
+      "trip_id": "surgut-01",
+      "measured_at": "2026-11-28T08:03:50Z",
+      "position": [73.41578819, 61.25553221],
+      "speed_kmh": 7.45624,
+      "heading_deg": 99.402238,
+      "accuracy_m": null
+    },
+    {
+      "observation_id": "surgut-01:84",
+      "vehicle_id": "bus-01",
+      "trip_id": "surgut-01",
+      "measured_at": "2026-11-28T08:04:00Z",
+      "position": [73.4160505, 61.2554864],
+      "speed_kmh": 0.0,
+      "heading_deg": null,
+      "accuracy_m": null
+    }
+  ]
+}
