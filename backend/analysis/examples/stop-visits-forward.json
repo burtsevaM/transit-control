@@ -52,11 +52,11 @@
   },
   "observations": [
     {"observation_id": "gps-0", "trip_id": "stops-forward", "vehicle_id": "bus-01", "measured_at": "2026-11-28T08:00:00+00:00", "position": [0.0, 0.0], "accuracy_m": 1, "speed_kmh": 36, "heading_deg": null},
-    {"observation_id": "gps-1", "trip_id": "stops-forward", "vehicle_id": "bus-01", "measured_at": "2026-11-28T08:00:02+00:00", "position": [0.0002425451267122708, 0.0], "accuracy_m": 1, "speed_kmh": 36, "heading_deg": null},
+    {"observation_id": "gps-1", "trip_id": "stops-forward", "vehicle_id": "bus-01", "measured_at": "2026-11-28T08:00:02+00:00", "position": [0.0001796630568239043, 0.0], "accuracy_m": 1, "speed_kmh": 36, "heading_deg": null},
     {"observation_id": "gps-2", "trip_id": "stops-forward", "vehicle_id": "bus-01", "measured_at": "2026-11-28T08:00:04+00:00", "position": [0.00038627557217139425, 0.0], "accuracy_m": 1, "speed_kmh": 36, "heading_deg": null},
     {"observation_id": "gps-3", "trip_id": "stops-forward", "vehicle_id": "bus-01", "measured_at": "2026-11-28T08:00:05+00:00", "position": [0.00044915764205976077, 0.0], "accuracy_m": 1, "speed_kmh": 36, "heading_deg": null},
     {"observation_id": "gps-4", "trip_id": "stops-forward", "vehicle_id": "bus-01", "measured_at": "2026-11-28T08:00:06+00:00", "position": [0.0005300060176305177, 0.0], "accuracy_m": 1, "speed_kmh": 36, "heading_deg": null},
-    {"observation_id": "gps-5", "trip_id": "stops-forward", "vehicle_id": "bus-01", "measured_at": "2026-11-28T08:00:08+00:00", "position": [0.0006737364630896412, 0.0], "accuracy_m": 1, "speed_kmh": 36, "heading_deg": null},
+    {"observation_id": "gps-5", "trip_id": "stops-forward", "vehicle_id": "bus-01", "measured_at": "2026-11-28T08:00:08+00:00", "position": [0.0007186522272956172, 0.0], "accuracy_m": 1, "speed_kmh": 36, "heading_deg": null},
     {"observation_id": "gps-6", "trip_id": "stops-forward", "vehicle_id": "bus-01", "measured_at": "2026-11-28T08:00:10+00:00", "position": [0.0008983152841195215, 0.0], "accuracy_m": 1, "speed_kmh": 36, "heading_deg": null}
   ]
 }

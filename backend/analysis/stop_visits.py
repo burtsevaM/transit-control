@@ -12,7 +12,8 @@ from backend.analysis.gps_quality import _instant
 from backend.analysis.route_progress import _METER_EPS, _metric_segments, analyze_route_progress
 from contracts.fixtures import JsonObject
 
-METHOD_REVISION = "stop-visits-1"
+METHOD_REVISION = "stop-visits-2"
+DEFAULT_STOP_RADIUS_M = 50
 
 
 @dataclass(frozen=True)
@@ -42,16 +43,16 @@ class _Fix:
 def analyze_stop_visits(
     request: JsonObject,
     *,
-    stop_radius_m: float = 12,
-    min_visit_points: int = 1,
+    stop_radius_m: float = DEFAULT_STOP_RADIUS_M,
+    min_visit_points: int = 2,
     match_radius_m: float = 15,
     gps_settings: JsonObject | None = None,
 ) -> JsonObject:
     """Return internal stop facts in TripPlan.stops order for the schedule stage."""
     if isinstance(stop_radius_m, bool) or not isfinite(stop_radius_m) or stop_radius_m <= 0:
         raise ValueError("Expected stop_radius_m > 0")
-    if type(min_visit_points) is not int or min_visit_points < 1:
-        raise ValueError("Expected a positive integer min_visit_points")
+    if type(min_visit_points) is not int or min_visit_points < 2:
+        raise ValueError("Expected at least two distinct instants for a stop visit")
 
     route = analyze_route_progress(
         request, match_radius_m=match_radius_m, deviation_settings={"gps_settings": gps_settings},
@@ -93,7 +94,8 @@ def analyze_stop_visits(
             reason = "conflicting_visit_order"
         elif index in visits:
             status, evidence = "visited", visits[index]
-            actual_at = evidence[0].progress["measured_at"]
+            mark = evidence[-1] if index == 0 else evidence[0]
+            actual_at = mark.progress["measured_at"]
         elif index in doubts:
             reason = doubts[index]
         else:
@@ -217,18 +219,19 @@ def _visit_runs(fixes, centers, passages, radius, min_points):
 
 
 def _match_stop(fix, centers, passages, radius):
-    error = fix.accuracy_m
-    distances = {index: fix.position.distance(center)
-                 for index, center in enumerate(centers) if passages[index]}
-    nearby = {index for index, distance in distances.items()
-              if distance - (error or 0) <= radius + _METER_EPS}
+    nearby = {index for index, center in enumerate(centers)
+              if passages[index] and fix.position.distance(center) <= radius + _METER_EPS}
     if not nearby:
         return None, (), None
 
-    by_progress = [
-        {index for index in nearby if any(passage.contains(progress) for passage in passages[index])}
-        for progress in fix.progress["candidate_progress_m"]
-    ]
+    by_progress = []
+    for progress in fix.progress["candidate_progress_m"]:
+        # A wider radius can cover two stops on the same leg. Compare their positions along the plan.
+        candidates = [(abs(progress - passage.anchor_m), index)
+                      for index in nearby for passage in passages[index] if passage.contains(progress)]
+        nearest = min((distance for distance, _ in candidates), default=inf)
+        by_progress.append({index for distance, index in candidates if distance <= nearest + _METER_EPS})
+
     if not by_progress:
         return None, nearby, "unresolved_observation_progress"
     possible = set().union(*by_progress)
@@ -240,8 +243,6 @@ def _match_stop(fix, centers, passages, radius):
     index = next(iter(possible))
     if len(passages[index]) != 1:
         return None, possible, "unresolved_stop_placement"
-    if error is not None and distances[index] + error > radius + _METER_EPS:
-        return None, possible, "uncertain_stop_accuracy"
     return index, (), None
 
 

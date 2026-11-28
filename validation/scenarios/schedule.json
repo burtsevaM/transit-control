@@ -16,17 +16,17 @@
     {
       "input": "stop-visits-forward.json",
       "expected": [
-        {"stop_id":"start","status":"visited","delta_s":0,"schedule_status":"on_time"},
+        {"stop_id":"start","status":"visited","delta_s":2,"schedule_status":"on_time"},
         {"stop_id":"center","status":"visited","delta_s":-1,"schedule_status":"on_time"},
-        {"stop_id":"end","status":"visited","delta_s":0,"schedule_status":"on_time"}
+        {"stop_id":"end","status":"visited","delta_s":-2,"schedule_status":"on_time"}
       ]
     },
     {
       "input": "stop-visits-bypass.json",
       "expected": [
-        {"stop_id":"start","status":"visited","delta_s":0,"schedule_status":"on_time"},
+        {"stop_id":"start","status":"visited","delta_s":8,"schedule_status":"on_time"},
         {"stop_id":"center","status":"missed","delta_s":null,"schedule_status":"unknown"},
-        {"stop_id":"end","status":"visited","delta_s":-3,"schedule_status":"on_time"}
+        {"stop_id":"end","status":"visited","delta_s":-12,"schedule_status":"on_time"}
       ]
     }
   ]

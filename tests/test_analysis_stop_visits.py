@@ -33,7 +33,8 @@ class StopVisitsTest(unittest.TestCase):
                 self.assertEqual(request, original)
                 self.assertEqual(result["mode"], "computed")
                 self.assertEqual(result["plan_revision"], request["plan"]["revision"])
-                self.assertEqual(result["settings"]["stop_radius_m"], 12)
+                self.assertEqual(result["settings"]["stop_radius_m"], 50)
+                self.assertEqual(result, analyze_stop_visits(request))
                 usable_ids = {row["observation_id"] for row in prepare_observations(request)["usable"]}
                 expected_stops = [row | {"trip_id": request["plan"]["trip_id"]} for row in case["expected"]]
                 self.assertEqual(result["stops"], expected_stops)
@@ -43,7 +44,7 @@ class StopVisitsTest(unittest.TestCase):
         request = load_example("parallel")
         first_branch = request | {"observations": request["observations"][:6]}
         outbound, inbound = analyze_stop_visits(first_branch)["stops"][1:3]
-        self.assertEqual(outbound["evidence_ids"], ["gps-6"])
+        self.assertEqual(outbound["evidence_ids"], ["gps-3", "gps-6", "gps-9", "gps-12"])
         self.assertEqual(inbound["status"], "unknown")
         self.assertIsNone(inbound["actual_at"])
 
@@ -51,7 +52,8 @@ class StopVisitsTest(unittest.TestCase):
         longitude = stop["position"][0]
         latitude = request["plan"]["stops"][2]["position"][1] / 2
         point = request["observations"][3] | {"position": [longitude, latitude]}
-        tied = analyze_stop_visits(request | {"observations": [point]})["stops"][1:3]
+        second = point | {"observation_id": "second-midpoint", "measured_at": _offset(point, 1)}
+        tied = analyze_stop_visits(request | {"observations": [point, second]})["stops"][1:3]
         self.assertEqual([row["status"] for row in tied], ["unknown", "unknown"])
         self.assertEqual([row["reason"] for row in tied], ["ambiguous_stop_match", "ambiguous_stop_match"])
 
@@ -63,7 +65,7 @@ class StopVisitsTest(unittest.TestCase):
         self.assertEqual((first["stop_index"], last["stop_index"]), (0, 3))
         self.assertEqual((first["stop_id"], last["stop_id"]), ("start", "start"))
         self.assertEqual((first["status"], last["status"]), ("visited", "visited"))
-        self.assertEqual((first["evidence_ids"], last["evidence_ids"]), (["gps-start"], ["gps-34"]))
+        self.assertEqual((first["evidence_ids"], last["evidence_ids"]), (["gps-start", "gps-0"], ["gps-32", "gps-34"]))
 
     def test_repeat_at_same_coordinate_after_a_full_lap(self):
         request = load_example("parallel")
@@ -80,8 +82,8 @@ class StopVisitsTest(unittest.TestCase):
 
         first_visit, second_visit = analyze_stop_visits(request)["stops"]
         self.assertEqual([first_visit["status"], second_visit["status"]], ["visited", "visited"])
-        self.assertEqual(first_visit["evidence_ids"], ["gps-start"])
-        self.assertEqual(second_visit["evidence_ids"], ["gps-34", "gps-lap-close"])
+        self.assertEqual(first_visit["evidence_ids"], ["gps-start", "gps-0", "gps-3"])
+        self.assertEqual(second_visit["evidence_ids"], ["gps-32", "gps-34", "gps-lap-close"])
 
     def test_short_and_long_gaps_do_not_prove_a_skipped_stop(self):
         request = load_example("forward")
@@ -102,15 +104,18 @@ class StopVisitsTest(unittest.TestCase):
     def test_sparse_even_without_a_marked_gap_cannot_prove_a_bypass(self):
         request = load_example("bypass")
         origin = request["observations"][0]
-        for point, offset in zip(request["observations"], [0, 4, 6.5, 9, 11.5, 14, 16.5], strict=True):
+        for point, offset in zip(request["observations"], [0, 8, 18, 28, 38, 48, 53], strict=True):
             point["measured_at"] = _offset(origin, offset)
         self.assertEqual(prepare_observations(request)["gaps"], [])
         self.assertEqual(analyze_stop_visits(request)["stops"][1]["status"], "unknown")
 
     def test_conflicting_visit_order_across_gps_gap_stays_unknown(self):
         request = load_example("forward")
-        first, last = request["observations"][0], request["observations"][-1]
-        request["observations"] = [last, first | {"measured_at": _offset(last, 60)}]
+        start_pair = request["observations"][:2]
+        end_pair = request["observations"][-2:]
+        request["observations"] = end_pair + [
+            fix | {"measured_at": _offset(fix, 60)} for fix in start_pair
+        ]
         start, _, end = analyze_stop_visits(request)["stops"]
         for visit in (start, end):
             self.assertEqual((visit["status"], visit["reason"]), ("unknown", "conflicting_visit_order"))
@@ -147,7 +152,7 @@ class StopVisitsTest(unittest.TestCase):
         short = request | {"observations": [fix, duplicate, fix.copy()]}
         visit = analyze_stop_visits(short, min_visit_points=2)["stops"][1]
         self.assertEqual((visit["status"], visit["reason"]), ("unknown", "insufficient_visit_points"))
-        self.assertEqual(analyze_stop_visits(short)["stops"][1]["actual_at"], fix["measured_at"])
+        self.assertIsNone(analyze_stop_visits(short)["stops"][1]["actual_at"])
 
     def test_minimum_visit_evidence_is_collected_in_one_run(self):
         request = load_example("forward")
@@ -162,28 +167,45 @@ class StopVisitsTest(unittest.TestCase):
 
     def test_accuracy_and_stop_radius_are_independent_of_route_match_radius(self):
         request = load_example("forward")
-        fix = request["observations"][3] | {"accuracy_m": 13}
-        visit = analyze_stop_visits(request | {"observations": [fix]})["stops"][1]
-        self.assertEqual((visit["status"], visit["reason"]), ("unknown", "uncertain_stop_accuracy"))
-
-        visit = analyze_stop_visits(request, stop_radius_m=2, match_radius_m=10)["stops"][1]
-        self.assertEqual(visit["evidence_ids"], ["gps-3"])
+        fixes = [fix | {"accuracy_m": 60} for fix in request["observations"][2:4]]
+        request["observations"] = fixes
+        visit = analyze_stop_visits(request, match_radius_m=10)["stops"][1]
+        self.assertEqual(visit["evidence_ids"], ["gps-2", "gps-3"])
+        self.assertEqual(analyze_stop_visits(request, stop_radius_m=2)["stops"][1]["status"], "unknown")
 
     def test_unreported_accuracy_allows_unambiguous_visit_but_cannot_prove_a_bypass(self):
         request = load_example("forward")
-        fix = request["observations"][3] | {"accuracy_m": None}
-        visit = analyze_stop_visits(request | {"observations": [fix]})["stops"][1]
+        fixes = [fix | {"accuracy_m": None} for fix in request["observations"][2:4]]
+        visit = analyze_stop_visits(request | {"observations": fixes})["stops"][1]
         self.assertEqual(visit["status"], "visited")
-        self.assertEqual(visit["evidence_ids"], ["gps-3"])
+        self.assertEqual(visit["evidence_ids"], ["gps-2", "gps-3"])
 
         bypass = load_example("bypass")
         bypass["observations"][3]["accuracy_m"] = None
         self.assertEqual(analyze_stop_visits(bypass)["stops"][1]["status"], "unknown")
 
+    def test_shared_radius_uses_actual_positions_and_supports_100_metres(self):
+        request = load_example("forward")
+        plan = request["plan"]
+        longitude_per_100_m = plan["coordinates"][1][0]
+        plan["coordinates"][1][0] = 3 * longitude_per_100_m
+        plan["stops"] = plan["stops"][::2]
+        plan["stops"][1]["position"][0] = plan["coordinates"][1][0]
+        fixes = request["observations"][2:4]
+        for fix, fraction in zip(fixes, (0.50, 0.49), strict=True):
+            fix.update(position=[fraction * longitude_per_100_m, 0], accuracy_m=100)
+        request["observations"] = fixes
+        self.assertEqual(analyze_stop_visits(request)["stops"][0]["evidence_ids"], ["gps-2", "gps-3"])
+
+        for fix, fraction in zip(fixes, (0.60, 0.70), strict=True):
+            fix["position"][0] = fraction * longitude_per_100_m
+        self.assertEqual(analyze_stop_visits(request)["stops"][0]["status"], "unknown")
+        self.assertEqual(analyze_stop_visits(request, stop_radius_m=100)["stops"][0]["status"], "visited")
+
     def test_validates_settings_and_rejects_truth_from_analysis_input(self):
         request = load_example("forward")
         for settings in (
-            {"stop_radius_m": 0}, {"stop_radius_m": float("nan")}, {"min_visit_points": 0},
+            {"stop_radius_m": 0}, {"stop_radius_m": float("nan")}, {"min_visit_points": 1},
             {"min_visit_points": True}, {"match_radius_m": -1},
         ):
             with self.subTest(settings=settings), self.assertRaises(ValueError):
@@ -197,6 +219,8 @@ class StopVisitsTest(unittest.TestCase):
 
         output = run("--analyze-stops", str(EXAMPLES / "stop-visits-forward.json"))
         self.assertEqual(output, analyze_stop_visits(load_example("forward")))
+        alternate = run("--analyze-schedule", str(EXAMPLES / "stop-visits-forward.json"), "--stop-radius-m", "100")
+        self.assertEqual(alternate["visit_settings"]["stop_radius_m"], 100)
         self.assertEqual(run()["mode"], "fixture")
 
 
