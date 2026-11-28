@@ -13,8 +13,12 @@ def main():
     modes.add_argument("--detect", type=Path, metavar="ANALYSIS_INPUT.json")
     modes.add_argument("--analyze-path", type=Path, metavar="ANALYSIS_INPUT.json")
     modes.add_argument("--analyze-stops", type=Path, metavar="ANALYSIS_INPUT.json")
+    modes.add_argument("--analyze-schedule", type=Path, metavar="ANALYSIS_INPUT.json")
+    modes.add_argument("--schedule-facts", type=Path, nargs=2, metavar=("TRIP_PLAN.json", "STOP_VISITS.json"))
     args = parser.parse_args()
-    input_path = args.prepare or args.detect or args.analyze_path or args.analyze_stops
+    input_path = args.prepare or args.detect or args.analyze_path or args.analyze_stops or args.analyze_schedule
+    if args.schedule_facts:
+        input_path, visits_path = args.schedule_facts
     if input_path is None:
         result = analyze(analysis_input(example("trip-plan"), example("telemetry")))
     else:
@@ -23,11 +27,18 @@ def main():
         from backend.analysis.deviations import detect_route_deviations
         from backend.analysis.gps_quality import prepare_observations
         from backend.analysis.route_progress import analyze_route_progress
+        from backend.analysis.schedule import assess_schedule
         from backend.analysis.stop_visits import analyze_stop_visits
 
         try:
             request = json.loads(input_path.read_text(encoding="utf-8"))
-            if args.analyze_stops:
+            if args.schedule_facts:
+                visits = json.loads(visits_path.read_text(encoding="utf-8"))
+                result = assess_schedule(request, visits)
+            elif args.analyze_schedule:
+                visits = analyze_stop_visits(request)
+                result = assess_schedule(request["plan"], visits)
+            elif args.analyze_stops:
                 result = analyze_stop_visits(request)
             elif args.analyze_path:
                 result = analyze_route_progress(request)
@@ -35,7 +46,7 @@ def main():
                 result = detect_route_deviations(request)
             else:
                 result = prepare_observations(request)
-        except (OSError, ValueError, ValidationError) as error:
+        except (OSError, ValueError, OverflowError, ValidationError) as error:
             parser.error(str(error))
     print(json.dumps(result, ensure_ascii=False, indent=2))
 
