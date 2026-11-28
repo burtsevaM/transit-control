@@ -40,9 +40,7 @@ def analyze_trip(
     schedule = assess_schedule(plan, visits)
     events = route["events"]
     assessment = assess_trip(plan, schedule, events, vehicle_id=vehicle_id, gps_quality=route["data_quality"])
-    limits = {gap["reason"] for gap in route["gaps"] if gap["quality"] == "unknown"}
-    limits.update(route["diagnostics"]["uncertain_points"].values())
-    assessment["reasons"].extend(message for code, message in _ROUTE_LIMIT_REASONS.items() if code in limits)
+    assessment["reasons"].extend(_route_limit_reasons(route))
     analysis = {
         "mode": "computed",
         "processed": route["processed"],
@@ -61,6 +59,12 @@ def analyze_trip(
     if profiles is not None:
         run["profile_results"] = evaluate_profiles(run, profiles)
     return run
+
+
+def _route_limit_reasons(route):
+    limits = {gap["reason"] for gap in route["gaps"] if gap["quality"] == "unknown"}
+    limits.update(route["diagnostics"]["uncertain_points"].values())
+    return [message for code, message in _ROUTE_LIMIT_REASONS.items() if code in limits]
 
 
 def assess_trip(
