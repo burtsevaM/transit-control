@@ -1,0 +1,37 @@
+{
+  "mode": "fixture",
+  "processed": [
+    {"observation_id": "obs-01", "model_at": "2026-11-28T08:00:00Z", "position": [73.3900, 61.2500], "quality": "observed", "distance_to_route_m": 0},
+    {"observation_id": "obs-02", "model_at": "2026-11-28T08:00:10Z", "position": [73.3930, 61.2505], "quality": "observed", "distance_to_route_m": 55.6},
+    {"observation_id": null, "model_at": "2026-11-28T08:00:20Z", "position": null, "quality": "unknown", "distance_to_route_m": null},
+    {"observation_id": "obs-03", "model_at": "2026-11-28T08:00:30Z", "position": [73.3955, 61.2500], "quality": "observed", "distance_to_route_m": 0},
+    {"observation_id": "obs-04", "model_at": "2026-11-28T08:00:40Z", "position": [73.3975, 61.2500], "quality": "observed", "distance_to_route_m": 0}
+  ],
+  "events": [
+    {
+      "event_id": "event-01",
+      "trip_id": "trip-01",
+      "kind": "route_deviation",
+      "start_at": "2026-11-28T08:00:10Z",
+      "end_at": "2026-11-28T08:00:30Z",
+      "duration_s": 20,
+      "max_distance_m": 55.6,
+      "route_part_id": "main-center",
+      "evidence_ids": ["obs-02", "obs-03"]
+    }
+  ],
+  "assessment": {
+    "trip_id": "trip-01",
+    "vehicle_id": "bus-01",
+    "rules_revision": "fixture-rules-1",
+    "stops": [
+      {"stop_id": "start", "planned_at": "2026-11-28T08:00:00Z", "actual_at": "2026-11-28T08:00:00Z", "status": "visited"},
+      {"stop_id": "end", "planned_at": "2026-11-28T08:00:40Z", "actual_at": "2026-11-28T08:00:40Z", "status": "visited"}
+    ],
+    "stop_coverage": 1,
+    "event_ids": ["event-01"],
+    "verdict": "fail",
+    "reasons": ["Сход на участке main-center по условным правилам примера."],
+    "data_quality": "partial"
+  }
+}

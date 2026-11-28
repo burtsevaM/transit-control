@@ -1,7 +1,18 @@
 [
-  {"vehicle_id": "BUS-01", "trip_id": "TRIP-01", "route_id": "ROUTE-01", "timestamp": "2026-11-28T06:00:00Z", "longitude": 73.3900, "latitude": 61.2500, "speed_kmh": 0, "heading_deg": null},
-  {"vehicle_id": "BUS-01", "trip_id": "TRIP-01", "route_id": "ROUTE-01", "timestamp": "2026-11-28T06:00:40Z", "longitude": 73.3922, "latitude": 61.2509, "speed_kmh": 22, "heading_deg": 90},
-  {"vehicle_id": "BUS-01", "trip_id": "TRIP-01", "route_id": "ROUTE-01", "timestamp": "2026-11-28T06:01:00Z", "longitude": 73.3941, "latitude": 61.2510, "speed_kmh": 21, "heading_deg": 90},
-  {"vehicle_id": "BUS-01", "trip_id": "TRIP-01", "route_id": "ROUTE-01", "timestamp": "2026-11-28T06:01:20Z", "longitude": 73.3965, "latitude": 61.2500, "speed_kmh": 24, "heading_deg": 135},
-  {"vehicle_id": "BUS-01", "trip_id": "TRIP-01", "route_id": "ROUTE-01", "timestamp": "2026-11-28T06:02:03Z", "longitude": 73.3975, "latitude": 61.2500, "speed_kmh": 0, "heading_deg": null}
+  {
+    "received_at": "2026-11-28T08:00:01Z",
+    "observation": {"observation_id": "obs-01", "vehicle_id": "bus-01", "trip_id": "trip-01", "measured_at": "2026-11-28T08:00:00Z", "position": [73.3900, 61.2500], "speed_kmh": 0, "heading_deg": null, "accuracy_m": 5}
+  },
+  {
+    "received_at": "2026-11-28T08:00:12Z",
+    "observation": {"observation_id": "obs-02", "vehicle_id": "bus-01", "trip_id": "trip-01", "measured_at": "2026-11-28T08:00:10Z", "position": [73.3930, 61.2505], "speed_kmh": 32, "heading_deg": 62, "accuracy_m": 7}
+  },
+  {
+    "received_at": "2026-11-28T08:00:31Z",
+    "observation": {"observation_id": "obs-03", "vehicle_id": "bus-01", "trip_id": "trip-01", "measured_at": "2026-11-28T08:00:30Z", "position": [73.3955, 61.2500], "speed_kmh": 29, "heading_deg": 90, "accuracy_m": 5}
+  },
+  {
+    "received_at": "2026-11-28T08:00:42Z",
+    "observation": {"observation_id": "obs-04", "vehicle_id": "bus-01", "trip_id": "trip-01", "measured_at": "2026-11-28T08:00:40Z", "position": [73.3975, 61.2500], "speed_kmh": 0, "heading_deg": null, "accuracy_m": 5}
+  }
 ]

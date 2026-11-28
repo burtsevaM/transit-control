@@ -1,0 +1,63 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Transit Control · Тестовый рейс</title>
+  <link rel="stylesheet" href="./styles.css">
+  <script type="module" src="./app.mjs"></script>
+</head>
+<body>
+  <header class="masthead">
+    <div class="brand">Transit Control</div>
+    <div class="mode">Демонстрационные данные</div>
+  </header>
+
+  <main>
+    <p id="load-status" role="status">Загружаем пример рейса…</p>
+    <div id="preview" hidden>
+      <div class="overview">
+        <div>
+          <h1>Тестовый рейс</h1>
+          <p id="scenario"></p>
+        </div>
+        <dl class="metadata">
+          <div><dt>Пример ключа</dt><dd id="replay-key"></dd></div>
+          <div><dt>Модельное время</dt><dd id="model-time"></dd></div>
+        </dl>
+      </div>
+
+      <div class="layout">
+        <section class="panel" aria-labelledby="map-heading">
+          <h2 id="map-heading">Схема маршрута</h2>
+          <canvas id="map" width="920" height="370" role="img" aria-describedby="map-caption">
+            Учебная схема показывает план маршрута, остановки, точки GPS и границы схода.
+          </canvas>
+          <ul class="legend">
+            <li><span class="symbol plan"></span>План</li>
+            <li><span class="symbol gps"></span>GPS</li>
+            <li><span class="symbol event"></span>Границы схода</li>
+            <li><span class="symbol stop"></span>Остановки</li>
+          </ul>
+          <p id="map-caption"></p>
+        </section>
+
+        <section class="panel results" aria-labelledby="results-heading">
+          <h2 id="results-heading">Пример анализа</h2>
+          <p class="verdict" id="verdict"></p>
+          <p id="reason"></p>
+          <h3>События</h3>
+          <ul id="events"></ul>
+          <h3>Пример проверки</h3>
+          <p id="validation"></p>
+        </section>
+      </div>
+
+      <details class="payload">
+        <summary>Открыть данные общего контракта</summary>
+        <pre id="snapshot"></pre>
+      </details>
+    </div>
+  </main>
+</body>
+</html>

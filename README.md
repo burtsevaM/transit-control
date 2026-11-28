@@ -1,44 +1,35 @@
-# Генератор автобусной телематики для тестировщиков
+# Transit Control
 
-Тестировщик задаёт маршруты, расписание, число автобусов и GPS-помехи. Генератор создаёт данные на дорогах OpenStreetMap и сохраняет эталон для проверки анализа. Другой тестировщик может повторить генерацию с теми же параметрами или вставить ключ и открыть исходный прогон целиком.
+Transit Control помогает разработчикам и тестировщикам получать повторяемую автобусную телематику, подключать к ней свои сервисы и проверять обнаружение сходов и зачёт рейса. Основной графический результат проекта — карта 2,5D для разбора экспериментов.
 
-**Состояние проекта:** подготовлены задачи, черновик форматов и небольшие примеры данных для командной разработки.
+Сейчас готова **общая основа**. Приложение запускается на согласованных тестовых данных. Генерация, анализ, управление экспериментами и проверка качества представлены примерами и точками подключения. Карта 2,5D относится к работе WEB.
 
-[Задачи по порядку](https://github.com/burtsevaM/transit-control/issues?q=is%3Aissue+is%3Aopen+sort%3Acreated-asc) · [Требования и итоги звонка](docs/case.md) · [Форматы данных](contracts/README.md)
+[Пять актуальных направлений](https://github.com/burtsevaM/transit-control/issues?q=is%3Aissue+is%3Aopen+label%3Adirection) · [Карта проекта](docs/project-map.md) · [Общие интерфейсы](docs/interfaces/README.md) · [Рабочая спецификация](docs/01_AI_NATIVE_TECHNICAL_SPEC.md)
 
-## С чего начать
+## Начать работу
 
-| Этап | Порядок задач |
-| --- | --- |
-| Старт | [01. Форматы сценария и результата](https://github.com/burtsevaM/transit-control/issues/1). Параллельно — [03. 2D-карта на примерах](https://github.com/burtsevaM/transit-control/issues/3). |
-| Движок и наборы | [02. Маршрут и расписание](https://github.com/burtsevaM/transit-control/issues/2) → [04. Движок движения](https://github.com/burtsevaM/transit-control/issues/4) → [05. GPS-помехи и генерация наборов](https://github.com/burtsevaM/transit-control/issues/5). |
-| Проверка данных | После 01 параллельно — [06. Обработка GPS](https://github.com/burtsevaM/transit-control/issues/6) → [07. Поиск сходов](https://github.com/burtsevaM/transit-control/issues/7) → [08. Вердикт и отчёт](https://github.com/burtsevaM/transit-control/issues/8). |
-| Сборка | После 05 и 08 — [09. Поток и файлы](https://github.com/burtsevaM/transit-control/issues/9) и [14. Повтор по ключу](https://github.com/burtsevaM/transit-control/issues/16). Задачу 14 можно начать на примерах после 01. Затем [10. Интерфейс тестировщика](https://github.com/burtsevaM/transit-control/issues/10) → [11. Сквозная проверка](https://github.com/burtsevaM/transit-control/issues/11). |
-| После базовой версии | [12. Сравнение ML и гибрида](https://github.com/burtsevaM/transit-control/issues/12) и [13. 3D-показ для защиты](https://github.com/burtsevaM/transit-control/issues/13). |
+Возьмите открытое направление с меткой `direction`, назначьте себя исполнителем и создайте ветку по номеру Issue. До слияния общей основы используйте ветку из [PR общей основы](https://github.com/burtsevaM/transit-control/pull/17) как базу. После слияния берите актуальный `main`. [Порядок работы и согласования](docs/workflow.md)
 
-В каждой задаче есть блок «Когда начать» и короткий чеклист. Выберите доступную задачу и назначьте себя исполнителем. Технические подсказки находятся в блоке «Для агента». Направлений два — `backend` и `frontend`.
+| Направление | Область | Независимый запуск из корня |
+| --- | --- | --- |
+| SIM · данные и симуляция | [backend/simulation](backend/simulation/) | `python -m backend.simulation` |
+| MATH · телеметрия и оценка | [backend/analysis](backend/analysis/) | `python -m backend.analysis` |
+| BACK · приложение и стыки | [backend/app](backend/app/) | `python -m backend.app` |
+| WEB · интерфейс и карта | [frontend](frontend/) | `python -m frontend.build`, затем статический сервер из инструкции |
+| QA · независимая проверка | [validation](validation/) | `python -m validation` |
 
-Для PR укажите номер задачи и результаты проверки. Для полной реализации используйте `Closes #N`, для частичной — `Refs #N`.
+## Собрать и проверить
 
-## Как повторить тест
-
-- **Задать те же параметры.** При одинаковых настройках и версиях данных и алгоритмов генератор даёт тот же GPS-набор. Seed определяет случайные вариации и сохраняется с фактическими настройками.
-- **Вставить ключ.** Ключ открывает сохранённый прогон с исходными параметрами, GPS-треком, событиями и вердиктами. Так коллега увидит тот же анализ даже после изменения настроек по умолчанию.
-
-| Где | Что там |
-| --- | --- |
-| [backend/](backend/) | Симуляция, предобработка, детекция, правила зачёта и бенчмарк |
-| [frontend/](frontend/) | Карта, управление симуляцией и отчёт по рейсу |
-| [contracts/](contracts/) | Общие форматы и примеры для параллельной работы |
-| [tests/](tests/) | Проверки стартовых примеров |
-| [AGENTS.md](AGENTS.md) | Правила работы с ИИ-агентами |
-
-## Проверки
-
-Из корня репозитория, на Python 3.12 или новее:
+Нужны Python 3.12, Node.js 24 для проверки браузерного кода и `make`. Браузерная сборка не требует установки npm-пакетов.
 
 ```bash
-python3 -m unittest discover -s tests -v
+python3.12 -m venv .venv
+source .venv/bin/activate
+python -m pip install -r requirements-dev.txt
+make check PYTHON=python
+python -m backend.app --web
 ```
 
-GitHub Actions запускает эти же проверки в PR. Примеры можно использовать в макете карты и локальных тестах модулей.
+Откройте [локальный пример](http://127.0.0.1:8080/). Сервер без интерфейса запускается командой `python -m backend.app`. Примеры по HTTP доступны на `/api/v1/demo` и `/api/v1/telemetry`. Последний отдаёт сохранённые записи NDJSON для проверки подключения.
+
+Исходный перечень функций — в [кейсе](docs/03_PROJECT_CASE.md). Правила для кодинг-агентов — в [AGENTS.md](AGENTS.md).
