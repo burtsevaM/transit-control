@@ -7,8 +7,8 @@ from datetime import datetime, timedelta
 from pathlib import Path
 
 from backend.analysis.profiles import evaluate_profiles
-from backend.analysis.schedule import assess_schedule
-from backend.analysis.verdict import analyze_trip, assess_trip
+from backend.analysis.verdict import analyze_trip
+from validation.trip_rules import manual_run
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -17,32 +17,6 @@ EXAMPLES = ROOT / "backend/analysis/examples"
 
 def read_json(path):
     return json.loads(path.read_text(encoding="utf-8"))
-
-
-def manual_run(statuses, *, visit_revision="manual-stop-facts-2"):
-    """Construct saved visit facts without using the verdict or GPS algorithms."""
-    plan = read_json(EXAMPLES / "schedule-plan.json")
-    plan["stops"] = [
-        plan["stops"][0] | {"stop_id": "repeat" if i in (0, 6) else f"stop-{i}"}
-        for i in range(len(statuses))
-    ]
-    visits = read_json(EXAMPLES / "schedule-visits.json")
-    visits["method_revision"] = visit_revision
-    visits["stops"] = []
-    for index, (stop, status) in enumerate(zip(plan["stops"], statuses, strict=True)):
-        actual = None
-        if status in ("on_time", "early", "late"):
-            planned = datetime.fromisoformat(stop["departure_at"] if index == 0 else stop["arrival_at"])
-            actual = (planned + timedelta(seconds={"on_time": 0, "early": -301, "late": 901}[status])).isoformat()
-        visits["stops"].append({
-            "trip_id": plan["trip_id"], "stop_index": index, "stop_id": stop["stop_id"],
-            "status": "visited" if actual else status,
-            "actual_at": actual, "evidence_ids": [f"fix-{index}"] if actual or status == "missed" else [],
-            "reason": "insufficient_observed_coverage" if status == "unknown" else None,
-        })
-    schedule = assess_schedule(plan, visits)
-    assessment = assess_trip(plan, schedule, [], vehicle_id="bus", gps_quality="sufficient")
-    return {"analysis": {"mode": "fixture", "assessment": assessment, "events": []}, "schedule": schedule}
 
 
 class VerdictProfilesTest(unittest.TestCase):
