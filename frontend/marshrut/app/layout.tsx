@@ -6,9 +6,15 @@ import { Workspace } from "@/components/workspace";
 
 export const metadata: Metadata = {
   title: "Маршрут",
-  description: "Симулятор телематики и контроль выполнения маршрутов в Сургуте"
+  description: "Симулятор телематики и контроль выполнения маршрутов в Сургуте",
 };
 
-export default function RootLayout({children}: {children: ReactNode}) {
-  return <html lang="ru"><body><Workspace>{children}</Workspace></body></html>;
+export default function RootLayout({ children }: { children: ReactNode }) {
+  return (
+    <html lang="ru">
+      <body>
+        <Workspace>{children}</Workspace>
+      </body>
+    </html>
+  );
 }
