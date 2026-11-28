@@ -8,7 +8,7 @@ ROUTE_KINDS = {"route_deviation", "shortcut"}
 MOTION_KINDS = {"traffic", "breakdown"}
 GPS_KINDS = {"gps_noise", "gps_outlier", "gps_bias", "gps_spoof", "gps_loss"}
 DELIVERY_KINDS = {"delivery_delay", "delivery_repeat", "delivery_loss"}
-CONFIG_KINDS = {"stop_placement"}
+CONFIG_KINDS = {"stop_placement", "motion_profile"}
 V1_KINDS = ROUTE_KINDS | MOTION_KINDS | GPS_KINDS | DELIVERY_KINDS | {"departure_offset"}
 V2_KINDS = V1_KINDS | CONFIG_KINDS | {"stop_pass_through"}
 
@@ -101,6 +101,18 @@ def read_events(
         elif kind == "traffic":
             if not 0 < number(parameters, "speed_factor", 0, 1) < 1:
                 raise ValueError("Traffic speed_factor must be between 0 and 1")
+            if "stop_go" in parameters:
+                if not allow_v2:
+                    raise ValueError(f"scenario[{index}] traffic stop_go requires sim-engine-2")
+                stop_go = parameters["stop_go"]
+                if not isinstance(stop_go, dict):
+                    raise ValueError(f"scenario[{index}] traffic stop_go must be an object")
+                if number(stop_go, "move_s") <= 0 or number(stop_go, "stop_s") <= 0:
+                    raise ValueError(f"scenario[{index}] traffic stop_go move_s and stop_s must be > 0")
+        elif kind == "motion_profile":
+            for key in ("acceleration_m_s2", "deceleration_m_s2", "max_speed_m_s"):
+                if key in parameters and number(parameters, key) <= 0:
+                    raise ValueError(f"scenario[{index}] motion_profile {key} must be > 0")
         elif kind == "gps_noise":
             number(parameters, "sigma_m", 0)
         elif kind in {"gps_bias", "gps_outlier"}:

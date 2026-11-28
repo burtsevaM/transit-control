@@ -2,7 +2,7 @@ from bisect import bisect_right
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from itertools import chain
-from math import hypot, inf, sqrt
+from math import hypot, inf, isfinite, sqrt
 
 from contracts.fixtures import JsonObject
 
@@ -20,39 +20,125 @@ Spans = dict[int, list[tuple[float, float]]]
 
 
 @dataclass(frozen=True)
+class MotionProfile:
+    """Kinematic limits for sim-engine-2 vehicles."""
+
+    acceleration_m_s2: float = 1.0
+    deceleration_m_s2: float = 1.0
+    max_speed_m_s: float = float(MAX_SPEED_M_S)
+
+    def __post_init__(self) -> None:
+        for name in ("acceleration_m_s2", "deceleration_m_s2", "max_speed_m_s"):
+            value = getattr(self, name)
+            if type(value) not in (int, float) or not isfinite(value) or value <= 0:
+                raise ValueError(f"MotionProfile {name} must be a positive finite number")
+
+
+@dataclass(frozen=True)
 class Motion:
     path: Path
     ramp: float
     duration: float
+    accel: float = 1.0
+    decel: float = 1.0
+    accel_time: float = 0.0
+    decel_start: float = 0.0
+    legacy: bool = True
+
+    @property
+    def cruise(self) -> float:
+        return self.ramp
+
+    @property
+    def is_triangular(self) -> bool:
+        return self.decel_start <= self.accel_time + 1e-12
 
     @classmethod
-    def for_leg(cls, path: Path, planned: Path, allotted_s: float) -> "Motion":
-        # With 1 m/s² acceleration, ramp time in seconds equals cruise speed in m/s.
+    def for_leg(
+        cls,
+        path: Path,
+        planned: Path,
+        allotted_s: float,
+        profile: MotionProfile | None = None,
+    ) -> "Motion":
+        if profile is None:
+            # With 1 m/s² acceleration, ramp time in seconds equals cruise speed in m/s.
+            length = planned.length
+            duration = max(allotted_s, 2 * sqrt(length))
+            cruise = min(MAX_SPEED_M_S, 2 * length / (duration + sqrt(max(0, duration**2 - 4 * length))))
+            ramp = min(cruise, sqrt(path.length))
+            total = path.length / ramp + ramp
+            return cls(path, ramp, total, 1.0, 1.0, ramp, total - ramp, True)
+
+        a = float(profile.acceleration_m_s2)
+        d = float(profile.deceleration_m_s2)
+        v_max = float(profile.max_speed_m_s)
+        kappa = 0.5 * (1.0 / a + 1.0 / d)
         length = planned.length
-        duration = max(allotted_s, 2 * sqrt(length))
-        cruise = min(MAX_SPEED_M_S, 2 * length / (duration + sqrt(max(0, duration**2 - 4 * length))))
-        ramp = min(cruise, sqrt(path.length))
-        return cls(path, ramp, path.length / ramp + ramp)
+        min_planned_dur = 2.0 * sqrt(kappa * length)
+        if allotted_s <= min_planned_dur:
+            planned_cruise = min(v_max, sqrt(length / kappa))
+        else:
+            disc = max(0.0, allotted_s * allotted_s - 4.0 * kappa * length)
+            planned_cruise = min(v_max, 2.0 * length / (allotted_s + sqrt(disc)))
+        v_tri = sqrt(path.length / kappa)
+        if planned_cruise >= v_tri or path.length - kappa * planned_cruise * planned_cruise <= 1e-11:
+            cruise = v_tri
+            accel_time = cruise / a
+            decel_start = accel_time
+            total = accel_time + cruise / d
+        else:
+            cruise = planned_cruise
+            accel_time = cruise / a
+            decel_time = cruise / d
+            accel_dist = 0.5 * cruise * accel_time
+            decel_dist = 0.5 * cruise * decel_time
+            cruise_dist = max(0.0, path.length - accel_dist - decel_dist)
+            decel_start = accel_time + cruise_dist / cruise
+            total = decel_start + decel_time
+        return cls(path, cruise, total, a, d, accel_time, decel_start, False)
+
+    def distance_speed(self, elapsed: float) -> tuple[float, float]:
+        elapsed = max(0.0, min(self.duration, elapsed))
+        if self.legacy:
+            remaining = self.duration - elapsed
+            if elapsed < self.ramp:
+                return elapsed**2 / 2, elapsed
+            if remaining < self.ramp:
+                return self.path.length - remaining**2 / 2, remaining
+            return self.ramp * (elapsed - self.ramp / 2), self.ramp
+
+        if elapsed <= self.accel_time:
+            return 0.5 * self.accel * elapsed * elapsed, self.accel * elapsed
+        if elapsed <= self.decel_start:
+            accel_dist = 0.5 * self.accel * self.accel_time * self.accel_time
+            return accel_dist + self.ramp * (elapsed - self.accel_time), self.ramp
+        remaining = max(0.0, self.duration - elapsed)
+        return self.path.length - 0.5 * self.decel * remaining * remaining, self.decel * remaining
 
     def fix(self, elapsed: float, factor: float) -> Fix:
-        elapsed = max(0, min(self.duration, elapsed))
-        remaining = self.duration - elapsed
-        if elapsed < self.ramp:
-            distance, speed = elapsed**2 / 2, elapsed
-        elif remaining < self.ramp:
-            distance, speed = self.path.length - remaining**2 / 2, remaining
-        else:
-            distance, speed = self.ramp * (elapsed - self.ramp / 2), self.ramp
+        distance, speed = self.distance_speed(elapsed)
         position, heading = self.path.at(distance)
         return position, speed * factor, heading
 
     def reaches(self, distance: float) -> float:
-        ramp_distance = self.ramp**2 / 2
-        if distance <= ramp_distance:
-            return sqrt(2 * distance)
-        if self.path.length - distance <= ramp_distance:
-            return self.duration - sqrt(2 * (self.path.length - distance))
-        return distance / self.ramp + self.ramp / 2
+        if self.legacy:
+            ramp_distance = self.ramp**2 / 2
+            if distance <= ramp_distance:
+                return sqrt(2 * distance)
+            if self.path.length - distance <= ramp_distance:
+                return self.duration - sqrt(2 * (self.path.length - distance))
+            return distance / self.ramp + self.ramp / 2
+
+        distance = max(0.0, min(self.path.length, distance))
+        accel_dist = 0.5 * self.accel * self.accel_time * self.accel_time
+        decel_time = self.duration - self.decel_start
+        decel_dist = 0.5 * self.decel * decel_time * decel_time
+        if distance <= accel_dist:
+            return sqrt(2.0 * distance / self.accel)
+        if self.path.length - distance <= decel_dist:
+            return self.duration - sqrt(2.0 * max(0.0, self.path.length - distance) / self.decel)
+        return self.accel_time + (distance - accel_dist) / self.ramp
 
 
 @dataclass(frozen=True)
@@ -66,6 +152,61 @@ class Phase:
     def fix(self, at: float) -> Fix:
         time = min(self.end, max(self.start, at))
         return self.motion.fix(self.elapsed + (time - self.start) * self.factor, self.factor)
+
+
+@dataclass(frozen=True)
+class Segment:
+    """Piecewise-constant-acceleration motion segment for sim-engine-2."""
+
+    start: float
+    end: float
+    s0: float
+    v0: float
+    acc: float
+    path: Path | None = None
+
+    def state(self, at: float) -> tuple[float, float]:
+        dt = min(self.end, max(self.start, at)) - self.start
+        s = self.s0 + self.v0 * dt + 0.5 * self.acc * dt * dt
+        v = max(0.0, self.v0 + self.acc * dt)
+        return s, v
+
+    def fix(self, at: float) -> Fix:
+        if self.path is None:
+            raise ValueError("Segment.fix requires a path")
+        s, v = self.state(at)
+        position, heading = self.path.at(s)
+        return position, v, heading
+
+
+def _record_executed(executed: Spans, applied: list[Event], start: float, end: float) -> None:
+    for event in applied:
+        spans = executed.setdefault(event.index, [])
+        if spans and spans[-1][1] == start:
+            spans[-1] = spans[-1][0], end
+        else:
+            spans.append((start, end))
+
+
+def _traffic_state(event: Event, at: float) -> tuple[float, float]:
+    """Return (speed_factor_at, next_phase_cut_after_at) for an active traffic event."""
+    speed_factor = float(event.parameters["speed_factor"])
+    stop_go = event.parameters.get("stop_go")
+    if not stop_go:
+        return speed_factor, event.end
+    move_s = float(stop_go["move_s"])
+    stop_s = float(stop_go["stop_s"])
+    period = move_s + stop_s
+    cycle = int((at - event.start) // period)
+    move_end = event.start + cycle * period + move_s
+    cycle_end = event.start + (cycle + 1) * period
+    if cycle_end <= at + 1e-11:
+        cycle += 1
+        move_end = event.start + cycle * period + move_s
+        cycle_end = event.start + (cycle + 1) * period
+    if at < move_end - 1e-11:
+        return speed_factor, min(event.end, move_end)
+    return 0.0, min(event.end, cycle_end)
 
 
 def drive(start: float, motion: Motion, disturbances: list[Event], executed: Spans) -> list[Phase]:
@@ -83,17 +224,176 @@ def drive(start: float, motion: Motion, disturbances: list[Event], executed: Spa
         finish = start + (motion.duration - elapsed) / factor if factor else inf
         end = min(finish, cut)
         phases.append(Phase(start, end, motion, elapsed, factor))
-        for event in applied:
-            spans = executed.setdefault(event.index, [])
-            if spans and spans[-1][1] == start:
-                spans[-1] = spans[-1][0], end
-            else:
-                spans.append((start, end))
+        _record_executed(executed, applied, start, end)
         if end == finish:
             break
         elapsed += (end - start) * factor
         start = end
     return phases
+
+
+def drive_smooth(start: float, motion: Motion, disturbances: list[Event], executed: Spans) -> list[Segment]:
+    """Integrate sim-engine-2 leg motion using piecewise-constant-acceleration segments."""
+    length = motion.path.length
+    a = motion.accel
+    d = motion.decel
+    kappa = 0.5 * (1.0 / a + 1.0 / d)
+    v_cruise = motion.cruise
+    segments: list[Segment] = []
+    t = start
+    s = 0.0
+    v = 0.0
+
+    while length - s > 1e-9 or v > 1e-8:
+        rem = max(0.0, length - s)
+        active = [event for event in disturbances if event.active(t)]
+        breakdowns = [event for event in active if event.kind == "breakdown"]
+        cuts = [time for event in disturbances for time in (event.start, event.end) if time > t]
+
+        if breakdowns:
+            t_cut = min(cuts)
+            if t_cut > t:
+                segments.append(Segment(t, t_cut, s, 0.0, 0.0, motion.path))
+                _record_executed(executed, breakdowns, t, t_cut)
+            t = t_cut
+            v = 0.0
+            continue
+
+        if active:
+            pairs = [(_traffic_state(event, t), event) for event in active]
+            factor = min(state[0] for state, _ in pairs)
+            applied = [event for state, event in pairs if state[0] == factor]
+            cuts.extend(state[1] for state, _ in pairs)
+        else:
+            factor = 1.0
+            applied = []
+
+        t_cut = min(cuts, default=inf)
+        dt_cut = t_cut - t
+        v_target = v_cruise * factor
+        stop_dist = (v * v) / (2.0 * d)
+        on_brake_curve = rem <= stop_dist + 1e-9 and v > 1e-8
+
+        acc = 0.0
+        dt = 0.0
+        snap_v: float | None = None
+        snap_stop = False
+
+        if not on_brake_curve and v < v_target - 1e-10:
+            v_peak = sqrt((rem + (v * v) / (2.0 * a)) / kappa)
+            dt_brake = (v_peak - v) / a
+            if dt_brake <= 1e-10:
+                on_brake_curve = True
+            else:
+                dt_target = (v_target - v) / a
+                acc = a
+                dt = min(dt_cut, dt_target, dt_brake)
+                if dt == dt_target:
+                    snap_v = v_target
+        elif not on_brake_curve and v > v_target + 1e-10:
+            dt_target = (v - v_target) / d
+            acc = -d
+            dt = min(dt_cut, dt_target)
+            if dt == dt_target:
+                snap_v = v_target
+        elif not on_brake_curve:
+            if v_target <= 1e-10:
+                acc = 0.0
+                v = 0.0
+                dt = dt_cut
+            else:
+                cruise_rem = max(0.0, rem - stop_dist)
+                dt_brake = cruise_rem / v
+                if dt_brake <= 1e-10:
+                    on_brake_curve = True
+                else:
+                    acc = 0.0
+                    dt = min(dt_cut, dt_brake)
+
+        if on_brake_curve:
+            dt_stop = v / d
+            if dt_stop <= 1e-10 and rem <= 1e-9:
+                break
+            acc = -d
+            dt = min(dt_cut, dt_stop)
+            if dt == dt_stop:
+                snap_v = 0.0
+                snap_stop = True
+
+        if dt <= 0.0:
+            break
+        end = t + dt
+        if end <= t:
+            if snap_stop:
+                break
+            t = t_cut if t_cut > t else t + 1e-10
+            continue
+
+        segments.append(Segment(t, end, s, v, acc, motion.path))
+        _record_executed(executed, applied, t, end)
+        s = min(length, s + v * dt + 0.5 * acc * dt * dt)
+        v = max(0.0, v + acc * dt) if snap_v is None else snap_v
+        if snap_stop and abs(length - s) <= 1e-7:
+            s = length
+        t = end
+
+    return segments
+
+
+def segment_reach_time(segments: list[Segment], distance: float, *, departing: bool = False) -> float:
+    """Return the model time when piecewise segments reach distance along the leg."""
+    ordered = reversed(segments) if departing else segments
+    for seg in ordered:
+        s0 = seg.s0
+        s1, _ = seg.state(seg.end)
+        if departing and s1 <= s0 + 1e-12:
+            continue
+        if s0 - 1e-9 <= distance <= s1 + 1e-9:
+            ds = max(0.0, min(s1 - s0, distance - s0))
+            if ds == 0.0:
+                return seg.start
+            if s1 <= s0 + 1e-12:
+                return seg.start
+            disc = max(0.0, seg.v0 * seg.v0 + 2.0 * seg.acc * ds)
+            denom = seg.v0 + sqrt(disc)
+            dt = 0.0 if denom == 0.0 else min(seg.end - seg.start, 2.0 * ds / denom)
+            return seg.start + dt
+    return segments[-1].end
+
+
+def _split_pauses(
+    raw_spans: list[tuple[float, float]], pauses: list[tuple[float, float]]
+) -> list[tuple[float, float]]:
+    spans = []
+    for start, end in raw_spans:
+        # A pause on the planned line takes time without adding any distance.
+        for paused_at, resumed_at in pauses:
+            if resumed_at <= start:
+                continue
+            if end <= paused_at:
+                break
+            if start < paused_at:
+                spans.append((start, paused_at))
+            start = resumed_at
+        if start < end:
+            spans.append((start, end))
+    return spans
+
+
+def segment_deviation_times(
+    segments: list[Segment], planned: Path, distances: list[tuple[float, float]]
+) -> list[tuple[float, float]]:
+    """Compute off-plan time spans for sim-engine-2 segments, splitting on planned-line pauses."""
+    pauses = [
+        (seg.start, seg.end)
+        for seg in segments
+        if seg.v0 == 0.0 and seg.acc == 0.0 and planned.on_line(seg.fix(seg.start)[0])
+    ]
+    raw_spans = [
+        (segment_reach_time(segments, d_start, departing=True), segment_reach_time(segments, d_end))
+        for d_start, d_end in distances
+    ]
+    return _split_pauses(raw_spans, pauses)
 
 
 def real_time(phases: list[Phase], elapsed: float, *, departing: bool = False) -> float:
@@ -109,22 +409,11 @@ def deviation_times(phases: list[Phase], planned: Path, distances: list[tuple[fl
     motion = phases[0].motion
     pauses = [(phase.start, phase.end) for phase in phases
               if not phase.factor and planned.on_line(phase.fix(phase.start)[0])]
-    spans = []
-    for distance_start, distance_end in distances:
-        start = real_time(phases, motion.reaches(distance_start), departing=True)
-        end = real_time(phases, motion.reaches(distance_end))
-        # A pause on the planned line takes time without adding any distance.
-        for paused_at, resumed_at in pauses:
-            if resumed_at <= start:
-                continue
-            if end <= paused_at:
-                break
-            if start < paused_at:
-                spans.append((start, paused_at))
-            start = resumed_at
-        if start < end:
-            spans.append((start, end))
-    return spans
+    raw_spans = [
+        (real_time(phases, motion.reaches(distance_start), departing=True), real_time(phases, motion.reaches(distance_end)))
+        for distance_start, distance_end in distances
+    ]
+    return _split_pauses(raw_spans, pauses)
 
 
 def alternative(
@@ -199,11 +488,27 @@ def _resolve_placements(plan: JsonObject, config_events: list[Event]) -> dict[in
     return resolved
 
 
+def _resolve_motion_profile(config_events: list[Event]) -> MotionProfile:
+    accel = 1.0
+    decel = 1.0
+    max_speed = float(MAX_SPEED_M_S)
+    for event in config_events:
+        if event.kind != "motion_profile":
+            continue
+        params = event.parameters
+        accel = params.get("acceleration_m_s2", accel)
+        decel = params.get("deceleration_m_s2", decel)
+        max_speed = params.get("max_speed_m_s", max_speed)
+    return MotionProfile(accel, decel, max_speed)
+
+
 def run_trip(
     plan: JsonObject, path: Path, stops: list[tuple[float, float]], roads: dict[str, JsonObject],
     events: list[Event], ready: float, config_events: list[Event] | None = None, *, is_v2: bool = False,
-) -> tuple[list[Phase], set[float], Spans]:
-    placements = _resolve_placements(plan, config_events or [])
+) -> tuple[list[Phase | Segment], set[float], Spans]:
+    resolved_configs = config_events or []
+    placements = _resolve_placements(plan, resolved_configs)
+    profile = _resolve_motion_profile(resolved_configs) if is_v2 else None
     stop_distances, _ = project_stops_to_path(path, plan["stops"], placements=placements)
     legs = [path.between(start, end) for start, end in zip(stop_distances, stop_distances[1:])]
     alternatives = {}
@@ -234,7 +539,7 @@ def run_trip(
         executed[offset.index] = [(arrival, arrival)]
     disturbances = [event for event in events if event.kind in MOTION_KINDS]
     breakdowns = sorted((event for event in disturbances if event.kind == "breakdown"), key=lambda event: event.start)
-    phases = []
+    phases: list[Phase | Segment] = []
     vertices_at = set()
     index = 0
     while index < len(legs):
@@ -258,18 +563,29 @@ def run_trip(
                 end_stop += 1
             planned = legs[index] if end_stop == index + 1 else path.between(stop_distances[index], stop_distances[end_stop])
             actual, divergent = planned, None
-        motion = Motion.for_leg(actual, planned, stops[end_stop][0] - planned_departure)
-        phases.append(Phase(arrival, departure, motion, 0, 0))
-        moving = drive(departure, motion, disturbances, executed)
-        phases.extend(moving)
-        arrival = moving[-1].end
-        vertices_at.update(real_time(moving, motion.reaches(distance)) for distance in actual.distances[1:-1])
+        motion = Motion.for_leg(actual, planned, stops[end_stop][0] - planned_departure, profile=profile)
+        if is_v2:
+            if departure > arrival:
+                phases.append(Segment(arrival, departure, 0.0, 0.0, 0.0, actual))
+            moving_v2 = drive_smooth(departure, motion, disturbances, executed)
+            phases.extend(moving_v2)
+            arrival = moving_v2[-1].end
+            reach = lambda dist: segment_reach_time(moving_v2, dist)
+            deviations = lambda: segment_deviation_times(moving_v2, planned, divergent)
+        else:
+            phases.append(Phase(arrival, departure, motion, 0, 0))
+            moving_v1 = drive(departure, motion, disturbances, executed)
+            phases.extend(moving_v1)
+            arrival = moving_v1[-1].end
+            reach = lambda dist: real_time(moving_v1, motion.reaches(dist))
+            deviations = lambda: deviation_times(moving_v1, planned, divergent)
+        vertices_at.update(reach(distance) for distance in actual.distances[1:-1])
         for stop_idx, pass_ev in passed_stops:
-            t_pass = real_time(moving, motion.reaches(stop_distances[stop_idx] - stop_distances[index]))
+            t_pass = reach(stop_distances[stop_idx] - stop_distances[index])
             executed[pass_ev.index] = [(t_pass, t_pass)]
             vertices_at.add(t_pass)
         if divergent:
-            spans = deviation_times(moving, planned, divergent)
+            spans = deviations()
             executed[change.index] = spans
             vertices_at.update(time for span in spans for time in span)
         elif change and change.kind == "shortcut":
@@ -277,7 +593,11 @@ def run_trip(
         index = end_stop
 
     dwell = stops[-1][1] - stops[-1][0]
-    phases.append(Phase(arrival, arrival + dwell, motion, motion.duration, 0))
+    if is_v2:
+        if dwell > 0 or not phases:
+            phases.append(Segment(arrival, arrival + dwell, motion.path.length, 0.0, 0.0, motion.path))
+    else:
+        phases.append(Phase(arrival, arrival + dwell, motion, motion.duration, 0))
     return phases, vertices_at, executed
 
 
