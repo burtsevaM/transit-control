@@ -9,8 +9,9 @@ from urllib.request import Request, urlopen
 
 from jsonschema import Draft202012Validator, ValidationError
 
-from backend.analysis import analyze_fixture
+from backend.analysis import analyze, analyze_fixture
 from backend.app import assemble_demo
+from backend.app.saved_trips import EXAMPLE_TRIPS, load_saved_trips
 from backend.app.server import create_server
 from backend.simulation import simulate_fixture
 from contracts.fixtures import analysis_input, example, simulation_input, web_example
@@ -171,6 +172,62 @@ class HttpContractTest(unittest.TestCase):
             self.assertIn("Демонстрационные данные", response.read().decode())
         with urlopen(self.base_url + "/app.mjs", timeout=3) as response:
             self.assertEqual(response.headers.get_content_type(), "text/javascript")
+
+    def test_saved_trip_reports_use_v1_and_the_same_observations_as_math(self):
+        collection = self.base_url + "/api/v1/saved-trips"
+        with urlopen(collection, timeout=3) as response:
+            self.assertEqual(json.load(response), ["detector-demo", "surgut-01"])
+
+        for path in EXAMPLE_TRIPS:
+            original = json.loads(path.read_text(encoding="utf-8"))
+            trip_id = original["plan"]["trip_id"]
+            with self.subTest(trip_id=trip_id):
+                with urlopen(f"{collection}/{trip_id}/input", timeout=3) as response:
+                    request = json.load(response)
+                check_schema("AnalysisInput", request)
+                self.assertEqual(request, original)
+
+                with urlopen(f"{collection}/{trip_id}/analysis", timeout=3) as response:
+                    self.assertEqual(response.headers["X-Transit-Mode"], "computed")
+                    result = json.load(response)
+                check_schema("AnalysisResult", result)
+                self.assertEqual(result, analyze(original))
+                self.assertEqual(result["mode"], "computed")
+                self.assertEqual(result["assessment"]["trip_id"], trip_id)
+
+        with urlopen(self.base_url + "/saved-trips", timeout=3) as response:
+            self.assertIn('id="trip-picker"', response.read().decode())
+        with self.assertRaises(HTTPError) as error:
+            urlopen(collection + "/absent/analysis", timeout=3)
+        self.assertEqual(error.exception.code, 404)
+
+    def test_saved_input_keeps_duplicates_and_rejects_qa_data(self):
+        cases = ROOT / "validation/scenarios/baseline-verdict.json"
+        expected = json.loads(cases.read_text(encoding="utf-8"))["repeated_final_fix"]
+        request = json.loads(EXAMPLE_TRIPS[0].read_text(encoding="utf-8"))
+        request["observations"] = [
+            item for item in request["observations"]
+            if item["observation_id"] != expected["drop_observation_id"]
+        ]
+        request["observations"].append(next(
+            item for item in request["observations"]
+            if item["observation_id"] == expected["repeat_observation_id"]
+        ))
+
+        with TemporaryDirectory() as workspace:
+            path = Path(workspace) / "saved.json"
+            path.write_text(json.dumps(request), encoding="utf-8")
+            saved, analysis = load_saved_trips((path,))["detector-demo"]
+            self.assertEqual(saved, request)
+            self.assertEqual(analysis["assessment"]["verdict"], expected["verdict"])
+            self.assertEqual(analysis["assessment"]["stops"][-1]["status"], expected["statuses"][-1])
+            self.assertIsNone(analysis["assessment"]["stops"][-1]["actual_at"])
+            self.assertEqual(len(analysis["events"]), expected["event_count"])
+            self.assertIn(expected["reason"], " ".join(analysis["assessment"]["reasons"]))
+
+            path.write_text(json.dumps(request | {"ground_truth": example("ground-truth")}), encoding="utf-8")
+            with self.assertRaisesRegex(ValueError, "ground_truth"):
+                load_saved_trips((path,))
 
     def test_experiment_commands_are_explicitly_pending(self):
         command = Request(
