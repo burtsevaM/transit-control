@@ -139,3 +139,24 @@ python -m unittest tests.test_analysis_stop_visits -v
 NimBus использует зону, порядок и первую отметку в зоне. GTFS Realtime различает повторные вхождения одной остановки, пропуск и отсутствие данных. В данных TriMet проход без стоянки и интерполированное время учитываются отдельно. [NimBus](https://help.wialon.com/en/nimbus/user-guide/user-interface/online) · [GTFS Realtime](https://gtfs.org/documentation/realtime/feed-entities/trip-updates/) · [TriMet](https://new.portal.its.pdx.edu/static/files/fhwa/Transit%20Data%20Documentation.pdf)
 
 Сохранённые треки [прямого](examples/stop-visits-forward.json) и [обратного](examples/stop-visits-reverse.json) направлений иллюстрируют геометрию №2. [Петля](examples/stop-visits-parallel.json) использует геометрию прежнего примера с ветками в 8 м и одноимёнными остановками по мотивам №5. [Объезд](examples/stop-visits-bypass.json) показывает доказуемый пропуск. Все входы синтетические. [Ручные ожидания](../../validation/scenarios/stop-visits.json) хранятся у QA отдельно от `AnalysisInput`.
+
+## Проверка расписания
+
+Запуск на сохранённом GPS-треке и отдельная проверка на готовых фактах посещения.
+
+```bash
+python -m backend.analysis --analyze-schedule backend/analysis/examples/stop-visits-forward.json
+python -m backend.analysis --schedule-facts \
+  backend/analysis/examples/schedule-plan.json backend/analysis/examples/schedule-visits.json
+python -m unittest tests.test_analysis_stop_visits tests.test_analysis_schedule -v
+```
+
+`--analyze-schedule` сначала получает факты посещения этапа 4.1, затем вызывает `assess_schedule(plan, visit_result)` из `backend.analysis.schedule`. `--schedule-facts` принимает отдельно `TripPlan` и сохранённый результат `--analyze-stops` в JSON. Факты привязаны к рейсу, версии плана и позиции в `TripPlan.stops`. Одинаковые `stop_id` на разных позициях обрабатываются отдельно.
+
+Результат имеет `mode: computed` и содержит массив `stops` в порядке плана. Для каждой остановки сохраняются исходные `status`, `actual_at`, `evidence_ids` и `reason`. Расчёт добавляет `planned_at`, `delta_s` и `schedule_status`. Отдельно указаны версии и настройки расчёта и метода посещений. `visit_mode` показывает происхождение фактов. У вручную заданного примера оно равно `fixture`.
+
+- Для `visited` величина `delta_s` равна фактическому времени минус плановое в секундах. До −300 с выставляется `early`, от −300 до +900 с включительно — `on_time`, после +900 с — `late`. Границы проверяются до представления числа в JSON, включая дробные секунды. Метки RFC 3339 сравниваются с учётом часового пояса.
+- Для `missed` и `unknown` фактическое время и `delta_s` равны `null`, `schedule_status` равен `unknown`. Доказательства подтверждённого объезда сохраняются. Каждая остановка получает оценку по собственной фактической отметке.
+- В тестовом профиле план берётся из `arrival_at`, а факт — из первой пригодной отметки подтверждённого визита на этапе 4.1. Выбор отметок для рабочего профиля предстоит согласовать, окно допуска подтверждено заказчиком. Выход используется для зачёта на этапе 5. Публичный `AnalysisResult` и HTTP-демо на этом этапе используют учебный ответ с `mode: fixture`. [Правила контроля рейса](../../docs/01_AI_NATIVE_TECHNICAL_SPEC.md#trip-rules) · [Ожидания QA](../../validation/scenarios/schedule.json)
+
+В подробном отчёте NimBus план, фактический вход и отклонение показаны отдельно. GTFS Realtime задаёт знак в секундах и различает пропуск и отсутствие данных. У TriMet применяется асимметричное окно своевременности, а его границы и плановая отметка определены правилами самого оператора. Transit Control использует допуски своего заказчика и подтверждённые GPS-отметки каждой остановки. [NimBus](https://help.wialon.com/en/nimbus/user-guide/user-interface/reports) · [GTFS Realtime](https://gtfs.org/documentation/realtime/reference/#message-stoptimeevent) · [TriMet](https://trimet.org/about/dashboard/index.htm)

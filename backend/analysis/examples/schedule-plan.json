@@ -1,0 +1,18 @@
+{
+  "trip_id": "schedule-example",
+  "route_id": "synthetic-schedule",
+  "city_id": "synthetic",
+  "revision": "schedule-example-1",
+  "road_ids": ["road-schedule"],
+  "coordinates": [[0.0, 0.0], [0.007, 0.0]],
+  "stops": [
+    {"stop_id":"before","name":"До допуска","position":[0.0,0.0],"arrival_at":"2026-11-28T08:40:00+05:00","departure_at":"2026-11-28T08:40:30+05:00"},
+    {"stop_id":"first-bound","name":"Начало допуска","position":[0.001,0.0],"arrival_at":"2026-11-28T08:40:00+05:00","departure_at":"2026-11-28T08:40:30+05:00"},
+    {"stop_id":"exact","name":"По плану","position":[0.002,0.0],"arrival_at":"2026-11-28T08:40:00+05:00","departure_at":"2026-11-28T08:40:30+05:00"},
+    {"stop_id":"last-bound","name":"Конец допуска","position":[0.003,0.0],"arrival_at":"2026-11-28T08:40:00+05:00","departure_at":"2026-11-28T08:40:30+05:00"},
+    {"stop_id":"after","name":"За допуском","position":[0.004,0.0],"arrival_at":"2026-11-28T08:40:00+05:00","departure_at":"2026-11-28T08:40:30+05:00"},
+    {"stop_id":"bypass","name":"Наблюдаемый объезд","position":[0.005,0.0],"arrival_at":"2026-11-28T09:00:00+05:00","departure_at":"2026-11-28T09:00:30+05:00"},
+    {"stop_id":"gap","name":"Пропуск GPS","position":[0.006,0.0],"arrival_at":"2026-11-28T09:05:00+05:00","departure_at":"2026-11-28T09:05:30+05:00"},
+    {"stop_id":"end","name":"Конечная","position":[0.007,0.0],"arrival_at":"2026-11-28T09:10:00+05:00","departure_at":"2026-11-28T09:12:00+05:00"}
+  ]
+}

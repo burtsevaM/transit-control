@@ -1,0 +1,33 @@
+{
+  "description": "Границы заданы вручную для плана 08:40:00+05:00. У конечной свой план 09:10:00+05:00. Незачёт рейса здесь не рассчитывается.",
+  "plan": "schedule-plan.json",
+  "visits": "schedule-visits.json",
+  "expected": [
+    {"stop_id":"before","status":"visited","delta_s":-301,"schedule_status":"early"},
+    {"stop_id":"first-bound","status":"visited","delta_s":-300,"schedule_status":"on_time"},
+    {"stop_id":"exact","status":"visited","delta_s":0,"schedule_status":"on_time"},
+    {"stop_id":"last-bound","status":"visited","delta_s":900,"schedule_status":"on_time"},
+    {"stop_id":"after","status":"visited","delta_s":901,"schedule_status":"late"},
+    {"stop_id":"bypass","status":"missed","delta_s":null,"schedule_status":"unknown"},
+    {"stop_id":"gap","status":"unknown","delta_s":null,"schedule_status":"unknown"},
+    {"stop_id":"end","status":"visited","delta_s":90,"schedule_status":"on_time"}
+  ],
+  "gps_examples": [
+    {
+      "input": "stop-visits-forward.json",
+      "expected": [
+        {"stop_id":"start","status":"visited","delta_s":0,"schedule_status":"on_time"},
+        {"stop_id":"center","status":"visited","delta_s":-1,"schedule_status":"on_time"},
+        {"stop_id":"end","status":"visited","delta_s":0,"schedule_status":"on_time"}
+      ]
+    },
+    {
+      "input": "stop-visits-bypass.json",
+      "expected": [
+        {"stop_id":"start","status":"visited","delta_s":0,"schedule_status":"on_time"},
+        {"stop_id":"center","status":"missed","delta_s":null,"schedule_status":"unknown"},
+        {"stop_id":"end","status":"visited","delta_s":-3,"schedule_status":"on_time"}
+      ]
+    }
+  ]
+}
