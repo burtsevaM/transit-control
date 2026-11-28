@@ -1,29 +1,29 @@
-# Симулятор телематики и контроль автобусных маршрутов
+# Генератор автобусной телематики для тестировщиков
 
-Автобус может пройти все остановки и при этом срезать путь между ними. Проект моделирует движение автобусов по дорогам OpenStreetMap, обнаруживает такие сходы и объясняет, почему рейс получил зачёт или незачёт.
+Тестировщик задаёт маршруты, расписание, число автобусов и GPS-помехи. Генератор создаёт данные на дорогах OpenStreetMap и сохраняет эталон для проверки анализа. Другой тестировщик может повторить генерацию с теми же параметрами или вставить ключ и открыть исходный прогон целиком.
 
-**Состояние проекта:** репозиторий подготовлен для командной разработки. Сейчас доступны черновик форматов данных, примеры и проверки. План разработки собран в Issues.
+**Состояние проекта:** подготовлены задачи, черновик форматов и небольшие примеры данных для командной разработки.
 
-[Задачи по порядку](https://github.com/burtsevaM/transit-control/issues?q=is%3Aissue+is%3Aopen+sort%3Acreated-asc) · [Требования кейса](docs/case.md) · [Форматы данных](contracts/README.md)
+[Задачи по порядку](https://github.com/burtsevaM/transit-control/issues?q=is%3Aissue+is%3Aopen+sort%3Acreated-asc) · [Требования и итоги звонка](docs/case.md) · [Форматы данных](contracts/README.md)
 
 ## С чего начать
 
 | Этап | Порядок задач |
 | --- | --- |
-| Можно начать сразу | [01. форматы данных](https://github.com/burtsevaM/transit-control/issues/1) и [03. 2D-карта на примерах](https://github.com/burtsevaM/transit-control/issues/3). |
-| После форматов | [02. маршрут](https://github.com/burtsevaM/transit-control/issues/2) → [04. движение](https://github.com/burtsevaM/transit-control/issues/4) → [05. GPS и эталон](https://github.com/burtsevaM/transit-control/issues/5). Параллельно [06. обработка GPS](https://github.com/burtsevaM/transit-control/issues/6) → [07. поиск сходов](https://github.com/burtsevaM/transit-control/issues/7) → [08. зачёт рейса](https://github.com/burtsevaM/transit-control/issues/8). |
-| Собрать и проверить | После 05 и 08 — [09. поток и файлы](https://github.com/burtsevaM/transit-control/issues/9) → [10. управление и отчёт](https://github.com/burtsevaM/transit-control/issues/10) → [11. сквозное демо](https://github.com/burtsevaM/transit-control/issues/11). Макет задачи 10 можно начать после 03. |
-| Дополнения | [12. сравнение ML и гибрида](https://github.com/burtsevaM/transit-control/issues/12) после 11. [13. 3D-показ](https://github.com/burtsevaM/transit-control/issues/13) после 10. |
+| Старт | [01. Форматы сценария и результата](https://github.com/burtsevaM/transit-control/issues/1). Параллельно — [03. 2D-карта на примерах](https://github.com/burtsevaM/transit-control/issues/3). |
+| Движок и наборы | [02. Маршрут и расписание](https://github.com/burtsevaM/transit-control/issues/2) → [04. Движок движения](https://github.com/burtsevaM/transit-control/issues/4) → [05. GPS-помехи и генерация наборов](https://github.com/burtsevaM/transit-control/issues/5). |
+| Проверка данных | После 01 параллельно — [06. Обработка GPS](https://github.com/burtsevaM/transit-control/issues/6) → [07. Поиск сходов](https://github.com/burtsevaM/transit-control/issues/7) → [08. Вердикт и отчёт](https://github.com/burtsevaM/transit-control/issues/8). |
+| Сборка | После 05 и 08 — [09. Поток и файлы](https://github.com/burtsevaM/transit-control/issues/9) и [14. Повтор по ключу](https://github.com/burtsevaM/transit-control/issues/16). Задачу 14 можно начать на примерах после 01. Затем [10. Интерфейс тестировщика](https://github.com/burtsevaM/transit-control/issues/10) → [11. Сквозная проверка](https://github.com/burtsevaM/transit-control/issues/11). |
+| После базовой версии | [12. Сравнение ML и гибрида](https://github.com/burtsevaM/transit-control/issues/12) и [13. 3D-показ для защиты](https://github.com/burtsevaM/transit-control/issues/13). |
 
-У каждой задачи в начале есть подсказка «Когда начать». Выберите доступную задачу, назначьте себя исполнителем и сверяйте результат с её чеклистом. Технические подсказки находятся в блоке «Для агента».
+В каждой задаче есть блок «Когда начать» и короткий чеклист. Выберите доступную задачу и назначьте себя исполнителем. Технические подсказки находятся в блоке «Для агента». Направлений два — `backend` и `frontend`.
 
 Для PR укажите номер задачи и результаты проверки. Для полной реализации используйте `Closes #N`, для частичной — `Refs #N`.
 
-В Issues две метки по направлению работы — `backend` (включая анализ и ML) и `frontend` (интерфейс и карта).
+## Как повторить тест
 
-## Как работает проект
-
-Симулятор создаёт наблюдаемые GPS-точки. Такой же формат использует загрузка сохранённого трека. Анализатор очищает наблюдения, выявляет отдельные сходы и передаёт события в правила зачёта. Карта показывает движение и нарушения, а карточка рейса — вердикт и его причины. Симулятор сохраняет эталон отдельным файлом для проверки результатов.
+- **Задать те же параметры.** При одинаковых настройках и версиях данных и алгоритмов генератор даёт тот же GPS-набор. Seed определяет случайные вариации и сохраняется с фактическими настройками.
+- **Вставить ключ.** Ключ открывает сохранённый прогон с исходными параметрами, GPS-треком, событиями и вердиктами. Так коллега увидит тот же анализ даже после изменения настроек по умолчанию.
 
 | Где | Что там |
 | --- | --- |
