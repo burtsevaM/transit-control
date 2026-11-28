@@ -1,0 +1,20 @@
+{
+  "revision": "qa-comparison-metrics-1",
+  "cases": [
+    {"id":"conflicting-pairs","variant":"detour","references":[[10,30,"observed"],[17,37,"observed"]],"predictions":[["shared",13,33,100],["first-only",5,25,100]],
+     "expected":{"tp":2,"fp":0,"fn":0,"partial_matched":0,"partial_unmatched":0,"hidden":0,"precision":1,"recall":1,"f1":1},"pairs":{"first-only":0,"shared":1}},
+    {"id":"duplicate-partial-hidden-missed","variant":"detour","references":[[10,30,"observed"],[60,80,"partial"],[100,120,"hidden"],[130,150,"observed"]],"predictions":[["a",10,30,100],["b",10,30,100],["c",60,80,120],["d",100,120,100]],
+     "expected":{"tp":1,"fp":2,"fn":1,"partial_matched":1,"partial_unmatched":0,"hidden":1,"precision":0.3333333333333333,"recall":0.5,"f1":0.4},
+     "errors":{"physical":{"start_s":{"n":2,"mae":0,"mean_signed":0},"end_s":{"n":2,"mae":0,"mean_signed":0},"peak_distance_m":{"n":2,"mae":10,"mean_signed":10}},"observed":{"start_s":{"n":1,"mae":0,"mean_signed":0},"end_s":{"n":2,"mae":0,"mean_signed":0},"peak_distance_m":{"n":2,"mae":10,"mean_signed":10}}}},
+    {"id":"iou-exactly-half","variant":"detour","references":[[10,30,"observed"]],"predictions":[["half",10,20,100]],
+     "expected":{"tp":1,"fp":0,"fn":0,"partial_matched":0,"partial_unmatched":0,"hidden":0,"precision":1,"recall":1,"f1":1}},
+    {"id":"iou-below-half","variant":"detour","references":[[10,30,"observed"]],"predictions":[["short",10,19,100]],
+     "expected":{"tp":0,"fp":1,"fn":1,"partial_matched":0,"partial_unmatched":0,"hidden":0,"precision":0,"recall":0,"f1":0}},
+    {"id":"observed-before-partial","variant":"detour","references":[[10,30,"partial"],[10,30,"observed"]],"predictions":[["one",10,30,100]],
+     "expected":{"tp":1,"fp":0,"fn":0,"partial_matched":0,"partial_unmatched":1,"hidden":0,"precision":1,"recall":1,"f1":1},"pairs":{"one":1}},
+    {"id":"no-events-no-denominators","variant":"noise","references":[],"predictions":[],
+     "expected":{"tp":0,"fp":0,"fn":0,"partial_matched":0,"partial_unmatched":0,"hidden":0,"precision":null,"recall":null,"f1":null,"false_events_per_100_normal_trips":null}},
+    {"id":"two-false-events-one-normal-trip","variant":"normal","references":[],"predictions":[["false-1",10,20,100],["false-2",30,40,100]],
+     "expected":{"tp":0,"fp":2,"fn":0,"partial_matched":0,"partial_unmatched":0,"hidden":0,"precision":0,"recall":null,"f1":0,"false_events_per_100_normal_trips":200}}
+  ]
+}
