@@ -41,7 +41,7 @@ def read_events(
         if kind not in KINDS or vehicle not in events or end <= start:
             raise ValueError(f"Invalid scenario kind, vehicle or time window at scenario[{index}]")
         trip = parameters.get("trip_id")
-        if trip is not None or kind in ROUTE_KINDS | {"departure_offset"}:
+        if "trip_id" in parameters or kind in ROUTE_KINDS | {"departure_offset"}:
             if not isinstance(trip, str) or assignment.get(trip) != vehicle:
                 raise ValueError(f"scenario[{index}] requires a trip_id assigned to {vehicle}")
         if kind in ROUTE_KINDS:

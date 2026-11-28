@@ -241,6 +241,10 @@ class SimulationTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "one plan per vehicle"):
             self.calculate(vehicle_count=4)
 
+    def test_invalid_trip_scope_is_rejected_before_an_event_can_be_lost(self):
+        with self.assertRaisesRegex(ValueError, "trip_id assigned to bus-01"):
+            self.calculate(event("gps_loss", 10, 60, trip_id=None))
+
     def test_directed_paths_and_stop_order(self):
         detour = self.request["config"]["scenario"][0]
         first_road = next(road for road in self.request["cartography"]["roads"]
