@@ -14,13 +14,14 @@ import sys
 import time
 import tracemalloc
 from datetime import datetime, timedelta
+from itertools import groupby
+from math import cos, radians, sin
 from pathlib import Path
 
 from backend.analysis.deviations import detect_route_deviations
 from backend.analysis.verdict import analyze_trip
 from backend.simulation import simulate
 from backend.simulation.engine import run as engine_run
-from backend.simulation.geometry import Path as SimPath, road_index, road_path
 
 
 def _make_legacy_scaled_input(vehicles: int, trips: int, step_s: float) -> dict:
@@ -234,6 +235,50 @@ def _verify_cli_export(label: str, req: dict, work_dir: Path) -> dict:
     }
 
 
+def _verify_source_route(directory: Path, variant: dict) -> tuple[float, float]:
+    """Check the exported plans and driven path against the original RNIS publication."""
+    from pyproj import Geod
+
+    geod = Geod(ellps="WGS84")
+    shape = [[lon, lat] for (lat, lon), _ in groupby(variant["shape"])]
+    length = geod.line_length(*zip(*shape))
+    source_stops = variant["stops"]
+    plans = json.loads((directory / "plans.json").read_text())
+    if len(plans) != len(variant["departures"]):
+        raise ValueError("RNIS export changed the number of departures")
+    worst_error = 0.0
+    for index, (plan, departure) in enumerate(zip(plans, sorted(variant["departures"])), 1):
+        stops = plan["stops"]
+        if plan["coordinates"] != shape or len(stops) != len(source_stops):
+            raise ValueError(f"{plan['trip_id']}: exported shape or stop count differs from RNIS")
+        day = datetime.fromisoformat(stops[0]["arrival_at"]).date()
+        start = datetime.fromisoformat(f"{day}T{departure}+05:00")
+        for stop, source in zip(stops, source_stops):
+            expected_at = start + timedelta(minutes=source["offset_min"])
+            if (stop["stop_id"] != source["stop_id"] or stop["position"] != [source["lon"], source["lat"]]
+                    or any(datetime.fromisoformat(stop[key]) != expected_at for key in ("arrival_at", "departure_at"))):
+                raise ValueError(f"{plan['trip_id']}: stop differs from RNIS at {source['stop_id']}")
+
+        truth = json.loads((directory / f"trip-{index:02d}" / "qa-ground-truth.json").read_text())
+        positions = truth["positions"]
+        if not positions or positions[0]["position"] != shape[0] or positions[-1]["position"] != shape[-1]:
+            raise ValueError(f"{plan['trip_id']}: missing terminal in driven path")
+        segment = 0
+        for record in positions:
+            point = record["position"]
+            a, b = shape[segment:segment + 2]
+            azimuth, _, span = geod.inv(*a, *b)
+            bearing, _, distance = geod.inv(*a, *point)
+            angle = radians(bearing - azimuth)
+            along = distance * cos(angle)
+            worst_error = max(worst_error, abs(distance * sin(angle)), -along, along - span)
+            if segment < len(shape) - 2 and geod.inv(*b, *point)[2] < 0.01:
+                segment += 1
+        if segment != len(shape) - 2 or worst_error > 1.0:
+            raise ValueError(f"{plan['trip_id']}: QA trajectory diverges from the directed RNIS line")
+    return round(length, 2), round(worst_error, 3)
+
+
 def run_acceptance(case_zip: Path, out_dir: Path) -> dict:
     from backend.simulation.fleet import generate_rnis_fleet, generate_surgut_fleet, generate_surgut_showcase
     from backend.simulation.rnis import build_rnis_input, load_rnis_routes
@@ -276,9 +321,9 @@ def run_acceptance(case_zip: Path, out_dir: Path) -> dict:
         for variant in route["variants"]:
             vid = variant["route_variant_id"]
             req, rep = build_rnis_input(case_zip, variant_id=vid)
-            summary = _verify_cli_export(f"rnis-{rn}-{vid[:8]}", req, out_dir)
-            ri = road_index(req["cartography"])
-            geod_len = round(road_path(ri, req["plans"][0]["road_ids"], geodesic=True).length, 2)
+            label = f"rnis-{rn}-{vid[:8]}"
+            summary = _verify_cli_export(label, req, out_dir)
+            geod_len, path_error = _verify_source_route(out_dir / f"{label}-run1", variant)
             rnis_variants.append({
                 **summary,
                 "route_number": rn,
@@ -287,6 +332,7 @@ def run_acceptance(case_zip: Path, out_dir: Path) -> dict:
                 "stops": len(variant["stops"]),
                 "placements": rep["variants"][0]["placements_needed"],
                 "wgs84_length_m": geod_len,
+                "max_trajectory_error_m": path_error,
             })
 
     return {
