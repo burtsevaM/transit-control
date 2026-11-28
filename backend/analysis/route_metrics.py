@@ -34,15 +34,20 @@ def locate_route_parts(plan: dict, positions: list) -> list[str]:
 
     line, projection = _project_route(plan["coordinates"])
     segments = [LineString(pair) for pair in pairwise(line.coords)]
-    # shortcut: v1 cannot link a multi-vertex road to its span without road geometry.
-    # Use a shape reference until SIM and the consumers agree on a shared mapping.
-    parts = road_ids if len(road_ids) == len(segments) else [
-        f"shape-segment:{index}" for index in range(len(segments))
-    ]
     return [
-        parts[_nearest_segment(segments, Point(projection.transform(*position, errcheck=True)))]
+        route_part_id(plan, _nearest_segment(segments, Point(projection.transform(*position, errcheck=True))))
         for position in positions
     ]
+
+
+def route_part_id(plan, segment_index):
+    road_ids = plan["road_ids"]
+    if len(road_ids) == 1:
+        return road_ids[0]
+    if len(road_ids) == len(plan["coordinates"]) - 1:
+        return road_ids[segment_index]
+    # shortcut: use a shape reference until producers supply the road-to-shape mapping.
+    return f"shape-segment:{segment_index}"
 
 
 def _nearest_segment(segments, point):

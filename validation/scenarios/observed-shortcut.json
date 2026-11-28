@@ -1,0 +1,22 @@
+{
+  "case_id": "observed-shortcut",
+  "input": "backend/analysis/examples/observed-shortcut.json",
+  "settings": {"match_radius_m": 15, "deviation_settings": {"exit_distance_m": 150}},
+  "event": {
+    "kind": "route_deviation",
+    "start_at": "2026-11-28T08:00:00+00:00",
+    "end_at": "2026-11-28T08:00:12+00:00",
+    "duration_s": 12,
+    "max_distance_m": 50,
+    "route_part_id": "leg-0",
+    "evidence_ids": ["gps-0", "gps-3", "gps-6", "gps-9", "gps-12"]
+  },
+  "shortcut_metrics": {
+    "from_progress_m": 0,
+    "to_progress_m": 500,
+    "planned_distance_m": 500,
+    "observed_distance_m": 100
+  },
+  "distance_tolerance_m": 0.01,
+  "hidden_case": {"visible_ids": ["gps-0", "gps-12"], "elapsed_s": 45, "unobservable_event_count": 1}
+}

@@ -61,24 +61,19 @@ def detect_route_deviations(
         raise ValueError("Expected at least two distinct instants for exit and return")
 
     prepared = prepare_observations(request, **(gps_settings or {}))
-    accuracy = {point["observation_id"]: point["accuracy_m"] for point in prepared["usable"]}
     unknown_ends = {
         gap["end_at"]: gap["reason"] for gap in prepared["gaps"] if gap["quality"] == "unknown"
     }
-    observed = (point for point in prepared["processed"] if point["quality"] == "observed")
     completed = []
     candidates = []
     uncertain_points = {}
     candidate = None
     inside_seen = False
 
-    # Stage 2 has already discarded conflicting positions at the same instant.
-    for instant, measurements in groupby(observed, key=lambda point: point["model_at"]):
-        fixes = list(measurements)
-        # Coincident fixes count once. Prefer a fix with the widest reported bound.
-        point = max(fixes, key=lambda fix: _reported_accuracy(fix, accuracy))
+    for point, accuracy, fix_ids in observed_fixes(prepared):
+        instant = point["model_at"]
         state = _corridor_state(
-            point["distance_to_route_m"], accuracy[point["observation_id"]],
+            point["distance_to_route_m"], accuracy,
             exit_distance_m, return_distance_m,
         )
 
@@ -121,7 +116,7 @@ def detect_route_deviations(
                 candidates.append(candidate.diagnostic("insufficient_outside_evidence"))
                 candidate = None
         else:
-            uncertain_points.update((fix["observation_id"], state) for fix in fixes)
+            uncertain_points.update((fix_id, state) for fix_id in fix_ids)
             if candidate is not None:
                 candidates.append(candidate.diagnostic(state))
             candidate = None
@@ -152,6 +147,16 @@ def detect_route_deviations(
     }
 
 
+def observed_fixes(prepared):
+    """Yield one usable observed position per instant, with its widest reported bound."""
+    accuracy = {point["observation_id"]: point["accuracy_m"] for point in prepared["usable"]}
+    observed = (point for point in prepared["processed"] if point["quality"] == "observed")
+    for _, measurements in groupby(observed, key=itemgetter("model_at")):
+        fixes = list(measurements)
+        point = max(fixes, key=lambda fix: _reported_accuracy(fix, accuracy))
+        yield point, accuracy[point["observation_id"]], [fix["observation_id"] for fix in fixes]
+
+
 def _reported_accuracy(point, accuracy):
     meters = accuracy[point["observation_id"]]
     return meters if meters is not None else -1
@@ -171,7 +176,14 @@ def _corridor_state(distance_m, accuracy_m, exit_distance_m, return_distance_m):
 
 
 def _event(plan, candidate, part):
-    start, end = candidate.outside[0]["model_at"], candidate.returning[0]["model_at"]
+    return route_event(
+        plan, candidate.outside[0]["model_at"], candidate.returning[0]["model_at"],
+        max(point["distance_to_route_m"] for point in candidate.outside + candidate.held),
+        part, candidate.evidence(),
+    )
+
+
+def route_event(plan, start, end, max_distance_m, part, evidence_ids):
     trip_id = plan["trip_id"]
     identity = dumps([trip_id, plan["revision"], start, end], ensure_ascii=False)
     return {
@@ -181,7 +193,7 @@ def _event(plan, candidate, part):
         "start_at": start,
         "end_at": end,
         "duration_s": (_instant(end) - _instant(start)).total_seconds(),
-        "max_distance_m": max(point["distance_to_route_m"] for point in candidate.outside + candidate.held),
+        "max_distance_m": max_distance_m,
         "route_part_id": part,
-        "evidence_ids": candidate.evidence(),
+        "evidence_ids": evidence_ids,
     }

@@ -1,0 +1,60 @@
+{
+  "plan": {
+    "trip_id": "shortcut",
+    "route_id": "shape",
+    "city_id": "synthetic",
+    "revision": "shape-1",
+    "coordinates": [
+      [
+        0.0,
+        0.0
+      ],
+      [
+        0.0,
+        0.001808738954094731
+      ],
+      [
+        0.0008983152841195215,
+        0.001808738954094731
+      ],
+      [
+        0.0008983152841195215,
+        0.0
+      ]
+    ],
+    "road_ids": [
+      "leg-0",
+      "leg-1",
+      "leg-2"
+    ],
+    "stops": [
+      {
+        "stop_id": "start",
+        "name": "start",
+        "position": [
+          0.0,
+          0.0
+        ],
+        "arrival_at": "2026-11-28T08:00:00+00:00",
+        "departure_at": "2026-11-28T08:00:00+00:00"
+      },
+      {
+        "stop_id": "end",
+        "name": "end",
+        "position": [
+          0.0008983152841195215,
+          0.0
+        ],
+        "arrival_at": "2026-11-28T08:02:10+00:00",
+        "departure_at": "2026-11-28T08:02:10+00:00"
+      }
+    ]
+  },
+  "observations": [
+    {"observation_id": "gps-0", "trip_id": "shortcut", "vehicle_id": "bus-01", "measured_at": "2026-11-28T08:00:00+00:00", "position": [0.0, 0.0], "accuracy_m": 1, "speed_kmh": null, "heading_deg": null},
+    {"observation_id": "gps-3", "trip_id": "shortcut", "vehicle_id": "bus-01", "measured_at": "2026-11-28T08:00:03+00:00", "position": [0.00022457882102988038, 0.0], "accuracy_m": 1, "speed_kmh": null, "heading_deg": null},
+    {"observation_id": "gps-6", "trip_id": "shortcut", "vehicle_id": "bus-01", "measured_at": "2026-11-28T08:00:06+00:00", "position": [0.00044915764205976077, 0.0], "accuracy_m": 1, "speed_kmh": null, "heading_deg": null},
+    {"observation_id": "gps-9", "trip_id": "shortcut", "vehicle_id": "bus-01", "measured_at": "2026-11-28T08:00:09+00:00", "position": [0.000673736463089641, 0.0], "accuracy_m": 1, "speed_kmh": null, "heading_deg": null},
+    {"observation_id": "gps-12", "trip_id": "shortcut", "vehicle_id": "bus-01", "measured_at": "2026-11-28T08:00:12+00:00", "position": [0.0008983152841195215, 0.0], "accuracy_m": 1, "speed_kmh": null, "heading_deg": null}
+  ]
+}
