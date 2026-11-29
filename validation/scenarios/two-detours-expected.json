@@ -1,0 +1,72 @@
+{
+  "episodes": [
+    {
+      "id": "west",
+      "physical_start_window_s": [20, 25],
+      "physical_end_window_s": [160, 165],
+      "event": {
+        "start_s": 55,
+        "end_s": 140,
+        "duration_s": 85,
+        "route_part_id": "approach",
+        "max_distance_m": 199.03,
+        "evidence_range_s": [55, 150, 5]
+      }
+    },
+    {
+      "id": "east",
+      "physical_start_window_s": [225, 230],
+      "physical_end_window_s": [375, 380],
+      "event": {
+        "start_s": 260,
+        "end_s": 350,
+        "duration_s": 90,
+        "route_part_id": "middle",
+        "max_distance_m": 221.15,
+        "evidence_range_s": [260, 360, 5]
+      }
+    }
+  ],
+  "gps_loss": {
+    "vehicle_id": "bus-01",
+    "kind": "gps_loss",
+    "start_at": "2026-11-28T08:03:45Z",
+    "end_at": "2026-11-28T08:06:20Z",
+    "parameters": {
+      "trip_id": "qa-two-detours"
+    }
+  },
+  "cases": [
+    {
+      "id": "full-gps",
+      "scores": {
+        "matched": 2,
+        "unobservable": 0,
+        "missed": 0,
+        "false_positives": 0
+      },
+      "status": [
+        "matched",
+        "matched"
+      ],
+      "gaps_s": []
+    },
+    {
+      "id": "east-hidden",
+      "gps_loss": true,
+      "scores": {
+        "matched": 1,
+        "unobservable": 1,
+        "missed": 0,
+        "false_positives": 0
+      },
+      "status": [
+        "matched",
+        "unobservable"
+      ],
+      "gaps_s": [
+        [220, 380]
+      ]
+    }
+  ]
+}
