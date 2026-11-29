@@ -4,23 +4,20 @@ API работает на `http://127.0.0.1:8081/api/v1`. WEB можно зап�
 
 ## Совместный запуск
 
-В репозитории BACK установите Python-зависимости, задайте путь к интерпретатору и запустите NestJS. Пример для PowerShell 7.5+ из корня Transit Control.
+На Windows откройте `Запуск Marshrut.cmd` из корня. Мониторинг откроется на порту 3000, NestJS слушает порт 8081. Скрипт подготавливает зависимости и проверяет доступность API и WEB. [Ручной запуск](../../frontend/marshrut/README.md)
 
-```powershell
-python -m pip install -r requirements-dev.txt
-$env:TRANSIT_SIM_PYTHON = (Get-Command python).Source
-$env:TRANSIT_MATH_PYTHON = $env:TRANSIT_SIM_PYTHON
-npm.cmd --prefix backend/app ci
-npm.cmd --prefix backend/app run build
-npm.cmd --prefix backend/app start
-```
+Текущий WEB из PR #112 использует маршруты `/api/sim/*` через прокси Next.js. NestJS запускает существующий Python-расчёт SIM v2 → MATH и сохраняет неизменяемый пакет. WEB воспроизводит его по модельной шкале, учитывает времена доставки GPS и публикации оценок.
 
-В репозитории WEB на его рабочей ветке откройте второй терминал.
+| Запрос WEB | Результат |
+| --- | --- |
+| `GET /api/sim/catalog` | Направления, остановки, диапазоны параметров и альтернативные участки |
+| `POST /api/sim/run` | Принимает `preset`, `settings` или `import`. С `Prefer: respond-async` и `X-Marshrut-Job: <UUID>` ответ `202` содержит ID задачи. Повтор с тем же ID и телом возвращает состояние той же задачи |
+| `GET /api/sim/run?job=<UUID>` | `202` во время расчёта, затем пакет с GPS и результатами MATH |
+| `GET /api/sim/run?key=<run_id>` | Читает сохранённый пакет по ключу, в том числе после перезапуска NestJS |
+| `DELETE /api/sim/run?job=<UUID>` | Отменяет расчёт |
+| `GET /api/sim/qa?key=<run_id>` | Читает отдельный эталон QA для симуляции |
 
-```powershell
-npm.cmd --prefix frontend/marshrut ci
-npm.cmd --prefix frontend/marshrut run dev -- --hostname 127.0.0.1 --port 3000
-```
+Операции ниже относятся к API экспериментов `/api/v1`. Оно обслуживает поток внешней телеметрии, SSE и серверные команды.
 
 ## Команды и отчёты
 
@@ -106,6 +103,6 @@ $uploadedCsv = Invoke-RestMethod "$api/experiments/import" -Method Post -Content
 
 ## Точка подключения WEB
 
-В `frontend/marshrut/components/session.tsx` серверный клиент подключается к `useSessionState` / `SessionProvider`. В текущем WEB запуск и импорт записывают локальный `Fleet`, отчёт вычисляет `analyze()`, а время двигает таймер браузера. WEB требуется заменить эти вызовы на команды, снимок и SSE. Адаптер отображения должен брать автобусы из `Delivery.observation.vehicle_id`, переводить координаты `position=[longitude,latitude]` для текущего представления карты и использовать серверное `state.model_at`. Отчёт и сравнение должны запрашиваться по `experiment_id` и `trip_id`. В конфигурации WEB потребуется адрес BACK или прокси с того же origin.
+В `frontend/marshrut/components/session.tsx` компонент `SessionProvider` загружает пакет `/api/sim/run` и передаёт его карте и отчётам через `sim-adapter.ts`. Карта и отчёт используют измерения в порядке их модельной доставки. Пауза, темп и перемотка меняют позицию воспроизведения веб-клиента. Сохранённый результат открывается по `run_id`.
 
-Файлы WEB в этой поставке оставлены в его рабочей ветке. Локальный внешний NDJSON проверяется отдельно на `GET /api/v1/experiments/{id}/telemetry?follow=1`. Для сценария без MATH запустите BACK с `TRANSIT_DISABLE_MATH=1` и оставьте WEB закрытым.
+Внешний NDJSON проверяется отдельно на `GET /api/v1/experiments/{id}/telemetry?follow=1`. Для серверного сценария без MATH установите `TRANSIT_DISABLE_MATH=1`. Живой NDJSON и SSE относятся к экспериментам `/api/v1`.

@@ -1,4 +1,4 @@
-"""Local Next.js bridge to the repository's computed SIM and MATH ports."""
+"""Local Marshrut adapter to the repository's computed SIM and MATH ports."""
 
 from __future__ import annotations
 
@@ -26,7 +26,7 @@ from backend.simulation.fleet import (
 )
 
 SCHEMA = "marshrut-sim-v2"
-CACHE_REVISION = 6
+CACHE_REVISION = 7
 MAX_VEHICLES = 200
 MAX_TRIPS = 400
 SURGUT_TZ = timezone(timedelta(hours=5))
@@ -327,6 +327,7 @@ def build_bundle(request: dict, settings: dict | None, preset: str | None, key: 
     by_trip = defaultdict(list)
     for delivery in deliveries:
         by_trip[delivery["observation"]["trip_id"]].append(delivery)
+    route_facts = {row["trip_id"]: row["positions"] for row in result["ground_truth"]}
     routes = {}
     trips = []
     for index, plan in enumerate(request["plans"]):
@@ -339,10 +340,11 @@ def build_bundle(request: dict, settings: dict | None, preset: str | None, key: 
         vid = vehicle_id(index % config["vehicle_count"])
         packets = by_trip[plan["trip_id"]]
         report = math_report(plan, vid, packets, start, threshold, nominal=True)
+        facts = route_facts[plan["trip_id"]]
         trips.append({
             "vehicle_id": vid, "trip_id": plan["trip_id"], "route_id": route, "route_label": label,
-            "start_s": second(plan["stops"][0]["arrival_at"]),
-            "end_s": max(second(plan["stops"][-1]["arrival_at"]), second(packets[-1]["received_at"]) if packets else 0),
+            "start_s": second(facts[0]["model_at"]),
+            "end_s": max(second(facts[-1]["model_at"]), second(packets[-1]["received_at"]) if packets else 0),
             "math": report,
         })
 
@@ -508,6 +510,6 @@ def run(cache: Path, body: dict) -> str:
 if __name__ == "__main__":
     try:
         result = route_catalog() if sys.argv[1] == "--catalog" else {"key": run(Path(sys.argv[1]), json.load(sys.stdin))}
-        print(json.dumps(result, ensure_ascii=False))
+        print(json.dumps(result))
     except (ValueError, KeyError, TypeError, OverflowError) as error:
         print(json.dumps({"error": str(error)}, ensure_ascii=False))

@@ -8,7 +8,7 @@
   "scripts": {
     "build": "tsc -p tsconfig.json",
     "start": "node dist/main.js",
-    "check": "npm run build && node --test tests/*.test.cjs"
+    "check": "npm run build && node --test --test-concurrency=1 tests/*.test.cjs"
   },
   "dependencies": {
     "@nestjs/common": "^11.1.0",

@@ -8,6 +8,7 @@ import { ExperimentRunner } from "./experiment-runner";
 import { ExperimentViews } from "./experiment-views";
 import { ExperimentsController } from "./experiments.controller";
 import { GroundTruthStore } from "./ground-truth.store";
+import { MarshrutController } from "./marshrut.controller";
 import { AnalysisController } from "./analysis.controller";
 import { AnalysisService } from "./analysis.service";
 import { ObservationsService } from "./observations.service";
@@ -39,7 +40,7 @@ class DemoController {
 }
 
 @Module({
-  controllers: [AnalysisController, DemoController, ExperimentsController, ExperimentFeedController, ExperimentFilesController, TelemetryController],
+  controllers: [MarshrutController, AnalysisController, DemoController, ExperimentsController, ExperimentFeedController, ExperimentFilesController, TelemetryController],
   providers: [
     DemoService,
     AnalysisService,

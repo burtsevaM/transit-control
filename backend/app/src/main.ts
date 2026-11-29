@@ -6,7 +6,7 @@ import { httpConfig } from "./config";
 
 export async function startServer(port = httpConfig.port) {
   const app = await NestFactory.create<NestExpressApplication>(AppModule, { abortOnError: false });
-  app.useBodyParser("json", { limit: "10mb" });
+  app.useBodyParser("json", { limit: "32mb" });
   app.enableCors({ origin: process.env.TRANSIT_WEB_ORIGIN ??
     ["http://localhost:3000", "http://127.0.0.1:3000"] });
   try {

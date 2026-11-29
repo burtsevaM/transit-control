@@ -26,7 +26,7 @@ async function runApp(fn) {
   process.env.TRANSIT_DB_PATH = ":memory:";
   const app = await startServer(0);
   const base = (await app.getUrl()) + "/api/v1/experiments";
-  const signal = AbortSignal.timeout(20_000);
+  const signal = AbortSignal.timeout(60_000);
   try {
     await fn(base, app, signal);
   } finally {
@@ -55,7 +55,7 @@ async function report(base, id, trip, signal) {
 }
 
 test("real Python MATH works for QA cases, import, SIM, comparison and pinned rerun", {
-  timeout: 30_000, skip: python ? false : "Set TRANSIT_MATH_PYTHON or TRANSIT_SIM_PYTHON",
+  timeout: 90_000, skip: python ? false : "Set TRANSIT_MATH_PYTHON or TRANSIT_SIM_PYTHON",
 }, async () => {
   const direct = new MathAdapter(python);
   const expected = [

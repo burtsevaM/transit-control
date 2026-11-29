@@ -150,8 +150,8 @@ export function VehiclePanel() {
             <p className="muted confirmed-arrival">
               Оценка рейса:{" "}
               {simBus.math.verdict === "pass"
-                ? "без нарушений"
-                : "есть отклонения"}{" "}
+                ? "Зачёт"
+                : "Незачёт"}{" "}
               · пройдено {Math.round(simBus.math.stop_coverage * 100)}%
               остановок
             </p>
