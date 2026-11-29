@@ -14,22 +14,8 @@ import type {
   Point as GeoPoint,
 } from "geojson";
 import { useEffect, useMemo, useRef, useState } from "react";
-import {
-  analyze,
-  coordinate,
-  eventPosition,
-  eventVehicle,
-  getRoute,
-  isActive,
-  labels,
-  lastPoint,
-  observedEvent,
-  plannedStops,
-  trackSegments,
-  type Coordinate,
-  type PlaybackPoint,
-} from "@/lib/telemetry";
-import { reliableSamples } from "@/lib/vehicle-status";
+import { coordinate, trackSegments, observedEvent, type Coordinate } from "@/lib/telemetry";
+import { activeSimTrips, currentDeparture, PRESENTATION_BUFFER_S } from "@/lib/sim-adapter";
 import type { AtmospherePreset } from "@/lib/sim-types";
 import { useSession } from "./session";
 import { usePanels } from "./panels";
@@ -37,29 +23,12 @@ import {
   applyAtmosphereToMap,
   ATMOSPHERE_PALETTES,
   createMapStyle,
+  maskDetailedBuildings,
 } from "./map-style";
 import {
-  addGpsLayers,
-  altitudeToZoom,
-  applyRightHandLaneOffset,
-  blendPose,
-  classifySimBusTone,
-  compileRoutePath,
-  createDroneChaseState,
-  diagnostics,
-  extractForwardPath,
-  extractOffRouteForwardPath,
-  followCamera,
-  projectOntoRoute,
-  resolveBusHeadwaySpacing,
-  RIGHT_HAND_LANE_OFFSET_M,
-  sampleRouteAtArcLength,
-  sampleSmoothSimBusPose,
-  sampleTruth,
-  zoomToAltitude,
-  type BusMotionCache,
-  type CompiledRoutePath,
-  type HeadwayAdjustableBus,
+  addGpsLayers, altitudeToZoom, classifySimBusTone, compileRoutePath, createDroneChaseState,
+  diagnostics, extractForwardPath, followCamera, resolveBusHeadwaySpacing,
+  sampleSmoothSimBusPose, turnSignal, zoomToAltitude, type BusMotionCache, type CompiledRoutePath, type HeadwayAdjustableBus,
 } from "./map-motion";
 import { smoothPolyline } from "./road-infrastructure";
 import {
@@ -68,7 +37,6 @@ import {
   type CorridorPayload,
   type RenderBusState,
 } from "./three-surgut-layer";
-import type { BusHudTone } from "./hud-atlas";
 
 const PREFERRED_PITCH = 52;
 const CLICK_HIT_RADIUS_PX = 26;
@@ -164,6 +132,7 @@ function addOverlayLayers(
         "line-color": color,
         "line-opacity": opacity,
         "line-width": widthFor(width),
+        ...(kind === "actual" ? { "line-dasharray": [2, 1.5] } : {}),
       },
     });
   }
@@ -249,22 +218,6 @@ function addOverlayLayers(
   map.addLayer(threeLayer);
 }
 
-function sampleLocalPose(
-  rows: PlaybackPoint[],
-  second: number,
-): PlaybackPoint | undefined {
-  if (!rows.length) return undefined;
-  const before = lastPoint(rows, second);
-  if (!before) return undefined;
-  const idx = rows.indexOf(before);
-  const after = idx >= 0 && idx + 1 < rows.length ? rows[idx + 1] : undefined;
-  if (!after) return before;
-  const dt = after.second - before.second;
-  if (dt <= 0 || dt > 18) return before;
-  const frac = Math.min(1, Math.max(0, (second - before.second) / dt));
-  return blendPose(before, after, frac);
-}
-
 type FrameBusEntry = RenderBusState & HeadwayAdjustableBus;
 
 export default function MapScene({
@@ -291,449 +244,99 @@ export default function MapScene({
     pitch: number;
     bearing: number;
   } | null>(null);
-  const cursorSyncRef = useRef({ baseCursor: 0, syncedAt: 0 });
-
   const [ready, setReady] = useState(false);
   const [startup, setStartup] = useState("");
-
   const { active: panel } = usePanels();
   const {
-    run,
-    draft,
-    selected,
-    altitude,
-    cameraMode,
-    setCameraMode,
-    focus,
-    report,
-    cursor,
-    duration,
-    status,
-    eventId,
-    transport,
-    simBundle,
-    cartography,
-    atmosphere,
-    showQaTruth,
-    showDevTools,
-    playbackRate,
-    setFps,
-    defaultBusModelId,
-    busModelOverrides,
-    customBusModels,
+    run, selected, altitude, cameraMode, setCameraMode, focus, report, cursor, status,
+    simBundle, cartography, atmosphere, showDevTools, setFps, defaultBusModelId, busModelOverrides,
+    customBusModels, getReplaySecond, selectedSimBus, selectedRows, chosenTripId, truth,
   } = useSession();
 
   const mode3d = cameraMode !== "2D";
   const following = cameraMode === "3F" && page !== "/trips";
-  const simulation = page === "/simulator";
   const diagnostic = panel === "diagnostics" || panel === "telemetry";
 
-  // Keep sub-frame clock anchor synchronized with React cursor updates
-  useEffect(() => {
-    cursorSyncRef.current = {
-      baseCursor: cursor,
-      syncedAt: performance.now(),
-    };
-  }, [cursor]);
-
-  const runScenario = run.scenario;
-  const mapScenario = page === "/simulator" ? draft : runScenario;
-  const localRoute = useMemo(() => {
-    try {
-      return getRoute(mapScenario.route);
-    } catch {
-      return getRoute("12");
+  const compiledRoutes = useMemo(() => {
+    const result = new Map<string, CompiledRoutePath>();
+    for (const route of simBundle?.routes ?? []) {
+      const path = compileRoutePath(route.coordinates, SURGUT_ORIGIN);
+      if (path) result.set(route.route_id, path);
     }
-  }, [mapScenario.route]);
-
-  // Precompute smoothly rounded arc-length route paths (for corner-smooth motion & 45m forward ribbon)
-  const compiledSimRoutes = useMemo(() => {
-    const map = new Map<string, CompiledRoutePath>();
-    if (!simBundle) return map;
-    for (const r of simBundle.routes) {
-      const compiled = compileRoutePath(r.coordinates, SURGUT_ORIGIN);
-      if (compiled) map.set(r.route_id, compiled);
-    }
-    return map;
+    return result;
   }, [simBundle]);
 
-  const compiledLocalRoute = useMemo(
-    () => compileRoutePath(localRoute.shape, SURGUT_ORIGIN),
-    [localRoute.shape],
-  );
+  const alternatives = useMemo(() => (cartography?.alternatives ?? []).flatMap((line) => {
+    const path = compileRoutePath(line, SURGUT_ORIGIN);
+    return path ? [path] : [];
+  }), [cartography]);
 
-  // Extract static world route lines + stop coordinates for 3D road infrastructure (rebuilt only on dataset change)
   const worldRoadContext = useMemo(() => {
-    const routeLines: Coordinate[][] = [];
-    const stops: Coordinate[] = [];
-    if (simBundle) {
-      const seenStops = new Set<string>();
-      for (const r of simBundle.routes) {
-        if (r.coordinates.length >= 2) {
-          routeLines.push(smoothPolyline(r.coordinates, 2, 0.25));
-        }
-        for (const s of r.stops) {
-          if (seenStops.has(s.stop_id)) continue;
-          seenStops.add(s.stop_id);
-          stops.push(s.position);
-        }
-      }
-    } else {
-      if (localRoute.shape.length >= 2) {
-        routeLines.push(smoothPolyline(localRoute.shape, 2, 0.25));
-      }
-      for (const s of plannedStops(mapScenario)) {
-        stops.push(s.position);
-      }
-    }
-    return { routeLines, stops };
-  }, [simBundle, localRoute.shape, mapScenario]);
+    const routes = simBundle?.routes ?? [];
+    const stops = new Map(routes.flatMap((route) => route.stops.map((stop) => [stop.stop_id, stop.position] as const)));
+    return { routeLines: [...compiledRoutes.values()].map((route) => route.coords), stops: [...stops.values()] };
+  }, [compiledRoutes, simBundle]);
 
-  const simBundleStartMs = useMemo(
-    () => (simBundle ? Date.parse(simBundle.meta.start_at) : NaN),
-    [simBundle],
-  );
+  const detailBounds = cartography?.detail_bounds;
+  const latest = {
+    onVehicleSelect, onMapClear, setCameraMode, setFps, atmosphere, mode3d, following,
+    page, selected, run, simBundle, compiledRoutes, alternatives, detailBounds, getReplaySecond, showDevTools,
+  };
+  const latestRef = useRef(latest);
+  useEffect(() => { latestRef.current = latest; });
 
-  const latestRef = useRef({
-    onVehicleSelect,
-    onMapClear,
-    setCameraMode,
-    setFps,
-    atmosphere,
-    mode3d,
-    following,
-    page,
-    selected,
-    run,
-    simBundle,
-    simBundleStartMs,
-    compiledSimRoutes,
-    compiledLocalRoute,
-    reportDetected: report.detected,
-    cursor,
-    duration,
-    playing: transport.playing,
-    activeRate: simBundle ? playbackRate : draft.rate,
-    showQaTruth,
-  });
-
-  useEffect(() => {
-    latestRef.current = {
-      onVehicleSelect,
-      onMapClear,
-      setCameraMode,
-      setFps,
-      atmosphere,
-      mode3d,
-      following,
-      page,
-      selected,
-      run,
-      simBundle,
-      simBundleStartMs,
-      compiledSimRoutes,
-      compiledLocalRoute,
-      reportDetected: report.detected,
-      cursor,
-      duration,
-      playing: transport.playing,
-      activeRate: simBundle ? playbackRate : draft.rate,
-      showQaTruth,
+  const mapCursor = page === "/trips" && chosenTripId ? Infinity : Math.floor(cursor);
+  const { linesGeoJson, corridors, pointsGeoJson } = useMemo(() => {
+    const routes: Feature[] = [];
+    const points: Feature[] = [];
+    const corridors: CorridorPayload = { planned: [], actual: [], deviations: [], jam: [], qaTruth: [] };
+    const append = (kind: string, bucket: Coordinate[][], segment: Coordinate[]) => {
+      if (segment.length < 2) return;
+      bucket.push(segment);
+      routes.push(lineFeature(segment, kind));
     };
-  }, [
-    onVehicleSelect,
-    onMapClear,
-    setCameraMode,
-    setFps,
-    atmosphere,
-    mode3d,
-    following,
-    page,
-    selected,
-    run,
-    simBundle,
-    simBundleStartMs,
-    compiledSimRoutes,
-    compiledLocalRoute,
-    report.detected,
-    cursor,
-    duration,
-    transport.playing,
-    playbackRate,
-    draft.rate,
-    showQaTruth,
-  ]);
-
-  const selectedRows = run.fleet[selected];
-  const truthRows = simulation ? run.truth?.[selected] : undefined;
-  const displayedReport = useMemo(
-    () =>
-      truthRows
-        ? analyze(observedEvent(truthRows, cursor), run.scenario)
-        : report,
-    [truthRows, cursor, run.scenario, report],
-  );
-  const shownEvent = run.scenario.events.find(
-    (event) => event.id === eventId && eventVehicle(event) === selected,
-  );
-  const mapCursor =
-    page === "/trips" && run.source !== "simulation" ? Infinity : cursor;
-  const preview =
-    !simBundle &&
-    page === "/simulator" &&
-    (run.source !== "simulation" || draft.route !== runScenario.route);
-
-  // Build smoothed GeoJSON lines + clean matte Three.js corridor payloads
-  const { linesGeoJson, corridors } = useMemo<{
-    linesGeoJson: FeatureCollection;
-    corridors: CorridorPayload;
-  }>(() => {
-    const features: Feature[] = [];
-    const planned: Coordinate[][] = [];
-    const actual: Coordinate[][] = [];
-    const deviations: Coordinate[][] = [];
-    const jam: Coordinate[][] = [];
-    const qaTruth: Coordinate[][] = [];
-
-    if (simBundle) {
-      const selectedBus = simBundle.buses.find((b) => b.vehicle_id === selected);
-      const selectedRouteId = selectedBus?.route_id;
-
-      for (const r of simBundle.routes) {
-        if (r.coordinates.length >= 2) {
-          const rounded = smoothPolyline(r.coordinates, 2, 0.25);
-          features.push(lineFeature(rounded, "plan"));
-          if (
-            !selectedRouteId ||
-            r.route_id === selectedRouteId ||
-            simBundle.routes.length <= 2
-          ) {
-            planned.push(rounded);
-          }
-        }
-      }
-
-      // Active traffic jam corridor on 30 let Pobedy
-      const jamActive = simBundle.jam_corridor.windows.some(
-        ([wStart, wEnd]) => cursor >= wStart && cursor <= wEnd,
-      );
-      if (jamActive) {
-        for (const seg of simBundle.jam_corridor.coordinates) {
-          if (seg.length >= 2) {
-            const rounded = smoothPolyline(seg, 2, 0.25);
-            features.push(lineFeature(rounded, "traffic"));
-            jam.push(rounded);
-          }
-        }
-      }
-
-      // Selected bus actual GPS track up to cursor
-      if (selectedBus) {
-        const trackPts: Coordinate[] = [];
-        for (let i = 0; i < selectedBus.rx.length; i++) {
-          if (selectedBus.rx[i] > mapCursor) break;
-          if (selectedBus.mx[i] <= mapCursor) {
-            trackPts.push([selectedBus.lon[i], selectedBus.lat[i]]);
-          }
-        }
-        if (trackPts.length >= 2) {
-          const rounded = smoothPolyline(trackPts, 1, 0.25);
-          features.push(lineFeature(rounded, "actual"));
-          actual.push(rounded);
-        }
-
-        // Optional QA ground truth ribbon (opt-in toggle only)
-        if (
-          showQaTruth &&
-          selectedBus.qa_truth &&
-          selectedBus.qa_truth.t.length >= 2
-        ) {
-          const qaPts: Coordinate[] = [];
-          const qa = selectedBus.qa_truth;
-          for (let i = 0; i < qa.t.length; i++) {
-            if (qa.t[i] > mapCursor) break;
-            qaPts.push([qa.lon[i], qa.lat[i]]);
-          }
-          if (qaPts.length >= 2) {
-            features.push(lineFeature(qaPts, "qa-truth"));
-            qaTruth.push(qaPts);
-          }
-        }
-      }
-
-      // Confirmed MATH route deviations across visible buses (never leaking future deviations)
-      const busesForDeviations =
-        page === "/trips" && selectedBus ? [selectedBus] : simBundle.buses;
-      for (const bus of busesForDeviations) {
-        for (const dev of bus.math?.deviations ?? []) {
-          if (dev.start_s > mapCursor || dev.track.length < 2) continue;
-          const span = Math.max(1, dev.end_s - dev.start_s);
-          const frac = Math.min(1, Math.max(0, (mapCursor - dev.start_s) / span));
-          const shownCount = Math.max(
-            2,
-            Math.ceil(dev.track.length * (page === "/trips" ? 1 : frac)),
-          );
-          const seg = smoothPolyline(dev.track.slice(0, shownCount), 2, 0.25);
-          if (seg.length >= 2) {
-            features.push(lineFeature(seg, "deviation"));
-            deviations.push(seg);
-          }
-        }
-      }
-    } else {
-      if (localRoute.shape.length >= 2) {
-        const rounded = smoothPolyline(localRoute.shape, 2, 0.25);
-        features.push(lineFeature(rounded, "plan"));
-        planned.push(rounded);
-      }
-      if (selectedRows && (!preview || simulation)) {
-        const withoutOutliers = new Set(
-          report.detected.filter((e) => e.kind === "outlier").map((e) => e.from),
-        );
-        for (const segment of trackSegments(
-          truthRows
-            ? observedEvent(truthRows, mapCursor)
-            : reliableSamples(selectedRows, mapCursor, report.detected),
-          withoutOutliers,
-        )) {
-          const rounded = smoothPolyline(segment, 1, 0.25);
-          features.push(lineFeature(rounded, "actual"));
-          actual.push(rounded);
-        }
-        for (const event of displayedReport.detected.filter(
-          (e) => e.kind === "deviation",
-        )) {
-          const until = lastPoint(truthRows ?? selectedRows, mapCursor);
-          if (!until || event.from > until.timestamp) continue;
-          const spanMs = Math.max(
-            1,
-            Date.parse(event.to) - Date.parse(event.from),
-          );
-          const ratio = Math.min(
-            1,
-            (Date.parse(until.timestamp) - Date.parse(event.from)) / spanMs,
-          );
-          const shown = smoothPolyline(
-            event.track.slice(
-              0,
-              Math.max(1, 1 + Math.floor(ratio * (event.track.length - 1))),
-            ),
-            2,
-            0.25,
-          );
-          if (shown.length >= 2) {
-            features.push(lineFeature(shown, "deviation"));
-            deviations.push(shown);
-          }
-        }
-        if (diagnostic && shownEvent?.kind === "traffic" && truthRows) {
-          const section = truthRows
-            .filter((p) => p.second <= cursor && isActive(shownEvent, p.second))
-            .map(coordinate);
-          if (section.length > 1) {
-            const rounded = smoothPolyline(section, 2, 0.25);
-            features.push(lineFeature(rounded, "traffic"));
-            jam.push(rounded);
-          }
-        }
+    const selectedRoute = selectedSimBus?.route_id;
+    for (const [id, route] of compiledRoutes) {
+      if (!selectedRoute || id === selectedRoute || page !== "/trips") append("plan", corridors.planned, route.coords);
+    }
+    for (const event of simBundle?.traffic ?? []) {
+      if (event.start_s <= mapCursor && mapCursor < event.end_s) {
+        for (const line of event.coordinates) append("traffic", corridors.jam, smoothPolyline(line, 1));
       }
     }
-
+    if (selectedRows) {
+      const delivered = observedEvent(selectedRows, mapCursor);
+      const excluded = new Set(selectedSimBus?.math.outlier_ids ?? []);
+      const rejected = new Set(delivered.filter((point) => point.observationId && excluded.has(point.observationId))
+        .map((point) => point.timestamp));
+      for (const segment of trackSegments(delivered, rejected)) append("actual", corridors.actual, segment);
+    }
+    for (const segment of trackSegments(observedEvent(truth ?? [], mapCursor))) {
+      append("qa-truth", corridors.qaTruth, segment);
+    }
+    for (const plan of simBundle?.routes ?? []) {
+      if (page === "/trips" && selectedRoute && plan.route_id !== selectedRoute) continue;
+      for (const stop of plan.stops) points.push(pointFeature(stop.position, { kind: "stop", label: stop.name }));
+    }
+    for (const bus of simBundle?.buses ?? []) {
+      if (page === "/trips" && bus !== selectedSimBus) continue;
+      for (const dev of bus.math.deviations) {
+        if (dev.available_s > mapCursor || dev.track.length < 2) continue;
+        append("deviation", corridors.deviations, dev.track);
+        const peak = dev.track[Math.floor(dev.track.length / 2)];
+        points.push(pointFeature(peak, { kind: "event", label: `Сход ${Math.round(dev.max_distance_m)} м`, color: "#b93732" }));
+      }
+    }
+    if (selectedSimBus && Number.isFinite(mapCursor)) {
+      const provisional = currentDeparture(selectedSimBus, mapCursor);
+      if (provisional.length) append("deviation", corridors.deviations, provisional.map(coordinate));
+    }
     return {
-      linesGeoJson: { type: "FeatureCollection", features },
-      corridors: { planned, actual, deviations, jam, qaTruth },
+      linesGeoJson: { type: "FeatureCollection", features: routes } as FeatureCollection,
+      pointsGeoJson: { type: "FeatureCollection", features: points } as FeatureCollection,
+      corridors,
     };
-  }, [
-    simBundle,
-    selected,
-    cursor,
-    mapCursor,
-    showQaTruth,
-    page,
-    localRoute.shape,
-    selectedRows,
-    preview,
-    simulation,
-    truthRows,
-    report.detected,
-    displayedReport.detected,
-    diagnostic,
-    shownEvent,
-  ]);
-
-  // Build stops + deviation/event point features (zero DOM vehicle markers)
-  const pointsGeoJson = useMemo<FeatureCollection>(() => {
-    const features: Feature[] = [];
-
-    if (simBundle) {
-      const seenStops = new Set<string>();
-      for (const r of simBundle.routes) {
-        for (const s of r.stops) {
-          if (seenStops.has(s.stop_id)) continue;
-          seenStops.add(s.stop_id);
-          features.push(
-            pointFeature(s.position, { kind: "stop", label: s.name }),
-          );
-        }
-      }
-      for (const bus of simBundle.buses) {
-        if (page === "/trips" && bus.vehicle_id !== selected) continue;
-        for (const dev of bus.math?.deviations ?? []) {
-          if (dev.start_s > mapCursor || !dev.track.length) continue;
-          const peak = dev.track[Math.floor(dev.track.length / 2)];
-          features.push(
-            pointFeature(peak, {
-              kind: "event",
-              label: `Сход ${Math.round(dev.max_distance_m)} м`,
-              color: "#dc2626",
-            }),
-          );
-        }
-      }
-    } else {
-      const stops = plannedStops(mapScenario);
-      for (const s of stops) {
-        features.push(
-          pointFeature(s.position, { kind: "stop", label: s.name }),
-        );
-      }
-      if (page === "/simulator") {
-        for (const [index, event] of draft.events.entries()) {
-          features.push(
-            pointFeature(eventPosition(draft, event), {
-              kind: "event",
-              label: `${index + 1}. ${labels[event.kind]}`,
-              color: "#ea580c",
-            }),
-          );
-        }
-      }
-      if (!preview && page !== "/simulator") {
-        for (const e of report.detected) {
-          if (e.kind === "deviation") {
-            features.push(
-              pointFeature(e.position, {
-                kind: "event",
-                label: page === "/trips" ? `${e.distance} м` : "",
-                color: "#dc2626",
-              }),
-            );
-          }
-        }
-      }
-    }
-
-    return { type: "FeatureCollection", features };
-  }, [
-    simBundle,
-    page,
-    selected,
-    mapCursor,
-    mapScenario,
-    draft,
-    preview,
-    report.detected,
-  ]);
+  }, [compiledRoutes, simBundle, selectedSimBus, selectedRows, mapCursor, page, truth]);
 
   // 1. Mount MapLibre GL JS + Three.js 3D Surgut custom layer (keyless, zero Mapbox token)
   useEffect(() => {
@@ -776,8 +379,20 @@ export default function MapScene({
       /* Safe fallback */
     }
 
+    let hasContextBuildings: boolean | undefined;
     const updateAltitudeAttr = () => {
       const center = map.getCenter();
+      const st = latestRef.current;
+      if (map.getLayer("citywide-buildings-3d")) {
+        const inDetailedArea = st.detailBounds?.some(([w, s, e, n]) =>
+          center.lng >= w - 0.0012 && center.lng <= e + 0.0012 &&
+          center.lat >= s - 0.00065 && center.lat <= n + 0.00065);
+        const visible = st.mode3d && (!inDetailedArea || map.getZoom() < 15.6);
+        if (visible !== hasContextBuildings || map.getLayoutProperty("citywide-buildings-3d", "visibility") !== (visible ? "visible" : "none")) {
+          hasContextBuildings = visible;
+          map.setLayoutProperty("citywide-buildings-3d", "visibility", visible ? "visible" : "none");
+        }
+      }
       const alt = zoomToAltitude(map, map.getZoom(), map.getPitch(), center.lat);
       map.getContainer().dataset.cameraHeight = alt.toFixed(2);
     };
@@ -859,12 +474,17 @@ export default function MapScene({
     applyAtmosphereToMap(map, atmosphere, mode3d);
     layer.setAtmosphere(atmosphere);
     layer.setMode3D(mode3d);
+    map.fire("move");
   }, [ready, atmosphere, mode3d]);
 
   // 3. Feed Surgut buildings, realistic roads & markings, and greenery into Three.js layer
   useEffect(() => {
     const layer = threeLayerRef.current;
     if (!layer || !ready) return;
+    if (cartography && mapRef.current) {
+      maskDetailedBuildings(mapRef.current, cartography.detail_bounds ?? []);
+      mapRef.current.fire("move");
+    }
     layer.setWorldContext(
       cartography,
       worldRoadContext.routeLines,
@@ -895,43 +515,15 @@ export default function MapScene({
     layer.setCorridors(corridors);
   }, [ready, linesGeoJson, pointsGeoJson, corridors]);
 
-  // 6. Diagnostic GPS overlay sync
   useEffect(() => {
-    const map = mapRef.current;
-    if (!map || !ready) return;
-    const src = map.getSource("diagnostics") as GeoJSONSource | undefined;
-    if (!src) return;
-    const detail = diagnostic
-      ? diagnostics(
-          selectedRows ?? [],
-          truthRows,
-          cursor,
-          status.last,
-          new Set(
-            report.detected
-              .filter((event) => event.kind === "outlier")
-              .map((event) => event.from),
-          ),
-          simulation
-            ? run.scenario.events.filter(
-                (event) => eventVehicle(event) === selected,
-              )
-            : [],
-        )
-      : emptyCollection;
-    src.setData(detail);
-  }, [
-    ready,
-    diagnostic,
-    selectedRows,
-    truthRows,
-    cursor,
-    status.last,
-    report.detected,
-    simulation,
-    run.scenario.events,
-    selected,
-  ]);
+    if (!ready) return;
+    const src = mapRef.current?.getSource("diagnostics") as GeoJSONSource | undefined;
+    src?.setData(diagnostic
+      ? diagnostics(selectedRows ?? [], truth, cursor, status.last,
+        new Set(report.detected.filter((event) => event.kind === "outlier").map((event) => event.from)),
+        [])
+      : emptyCollection);
+  }, [ready, diagnostic, selectedRows, truth, cursor, status.last, report.detected]);
 
   // 7. Camera mode (2D / 3D / 3F), focus jumps, altitude buttons, and page padding
   useEffect(() => {
@@ -1035,260 +627,90 @@ export default function MapScene({
     lastAltitudeRef.current = altitude;
   }, [ready, altitude, mode3d, following, focus, page]);
 
-  // 8. 60 FPS animation loop:
-  //    - Arc-length path-constrained motion along rounded curves
-  //    - +2.2m right-hand lane offset & logical anti-overlap headway spacing
-  //    - 45m dynamic Tesla-style forward path ribbon
-  //    - Close 3rd-person 3F drone chase camera
   useEffect(() => {
     if (!ready) return;
     let rafId = 0;
     let lastFrameMs = performance.now();
     let fpsFrames = 0;
-    let fpsWindowStart = lastFrameMs;
+    let fpsSince = lastFrameMs;
+    let previousTime = -Infinity;
+    let previousBundle = latestRef.current.simBundle;
+    let previousSelection = "";
+    let previousPage = "";
+    let previousMode = "";
+    let settleUntil = 0;
 
     const tick = (now: number) => {
       rafId = requestAnimationFrame(tick);
       const map = mapRef.current;
       const layer = threeLayerRef.current;
       if (!map || !layer) return;
-
+      const st = latestRef.current;
       const dt = Math.min(0.1, Math.max(0.001, (now - lastFrameMs) / 1000));
       lastFrameMs = now;
-
-      // Rolling FPS meter reported every ~500ms
-      fpsFrames++;
-      if (now - fpsWindowStart >= 500) {
-        const measured = (fpsFrames * 1000) / (now - fpsWindowStart);
-        latestRef.current.setFps(Math.min(120, Math.round(measured)));
-        fpsFrames = 0;
-        fpsWindowStart = now;
+      const t = st.getReplaySecond(now);
+      const delta = t - previousTime;
+      const mode = st.following ? "3F" : st.mode3d ? "3D" : "2D";
+      const runChanged = previousBundle !== st.simBundle;
+      const changed = runChanged || st.page !== previousPage || mode !== previousMode || st.selected !== previousSelection;
+      const seek = runChanged || delta < 0 || delta > 8 || !Number.isFinite(delta);
+      if (seek) {
+        busMotionCacheRef.current.clear();
+        droneStateRef.current.initialized = false;
       }
-
-      const st = latestRef.current;
-
-      // Smooth sub-frame playback timestamp between 10 Hz React ticks
-      let t = st.cursor;
-      if (st.playing && st.run.source === "simulation") {
-        const elapsedSinceSync = Math.max(
-          0,
-          (now - cursorSyncRef.current.syncedAt) / 1000,
-        );
-        const maxLead = Math.max(0.2, 0.32 * st.activeRate);
-        t = Math.min(
-          st.duration,
-          cursorSyncRef.current.baseCursor +
-            Math.min(maxLead, elapsedSinceSync * st.activeRate),
-        );
-      }
+      if (changed || delta !== 0) settleUntil = now + 650;
+      if (!changed && delta === 0 && !(st.following && now < settleUntil)) return;
+      previousTime = t;
+      previousBundle = st.simBundle;
+      previousSelection = st.selected;
+      previousPage = st.page;
+      previousMode = mode;
 
       const frameBuses: FrameBusEntry[] = [];
-      let selectedEntry: FrameBusEntry | null = null;
-      const motionCache = busMotionCacheRef.current;
-
-      if (st.page !== "/trips") {
-        if (st.simBundle) {
-          const jamActive = st.simBundle.jam_corridor.windows.some(
-            ([w0, w1]) => t >= w0 && t <= w1,
-          );
-          for (let i = 0; i < st.simBundle.buses.length; i++) {
-            const bus = st.simBundle.buses[i];
-            const routePath = st.compiledSimRoutes.get(bus.route_id);
-            const pose = sampleSmoothSimBusPose(
-              bus,
-              t,
-              routePath,
-              dt,
-              motionCache,
-              RIGHT_HAND_LANE_OFFSET_M,
-            );
-            if (!pose || !pose.active) continue;
-
-            const tone: BusHudTone = classifySimBusTone(
-              bus,
-              pose,
-              t,
-              st.simBundleStartMs,
-              jamActive,
-            );
-
-            const isSel = bus.vehicle_id === st.selected;
-            const entry: FrameBusEntry = {
-              id: bus.vehicle_id,
-              routeLabel: bus.route_label || bus.route_id,
-              lon: pose.lon,
-              lat: pose.lat,
-              headingDeg: pose.headingDeg,
-              speedKmh: pose.speedKmh,
-              tone,
-              selected: isSel,
-              onRoute: pose.onRoute,
-              routeS: pose.routeS,
-              routePath: pose.routePath,
-            };
-            frameBuses.push(entry);
-            if (isSel) selectedEntry = entry;
-          }
-        } else {
-          // Local simulator / demo / import mode
-          const routeLabel = st.run.scenario.route.split("-")[0] || "12";
-          const localRoutePath = st.compiledLocalRoute;
-          const runStartMs = st.run.start ?? NaN;
-
-          for (const [id, rows] of Object.entries(st.run.fleet)) {
-            const isSel = id === st.selected;
-            const truthList =
-              st.page === "/simulator" && isSel ? st.run.truth?.[id] : undefined;
-            const rawPose = truthList
-              ? sampleTruth(truthList, t)
-              : sampleLocalPose(rows, t);
-            if (!rawPose) continue;
-
-            let lon = rawPose.longitude;
-            let lat = rawPose.latitude;
-            let headingDeg = rawPose.course;
-            let onRoute = false;
-            let routeS: number | null = null;
-            let distToRoute = 0;
-
-            if (localRoutePath) {
-              const prevMem = motionCache.get(id);
-              const proj = projectOntoRoute(
-                localRoutePath,
-                lon,
-                lat,
-                headingDeg,
-                prevMem?.lastS,
-              );
-              distToRoute = proj.distanceM;
-              if (proj.distanceM <= 35) {
-                const curved = sampleRouteAtArcLength(
-                  localRoutePath,
-                  proj.s,
-                  RIGHT_HAND_LANE_OFFSET_M,
-                );
-                lon = curved.lon;
-                lat = curved.lat;
-                headingDeg = curved.headingDeg;
-                onRoute = true;
-                routeS = proj.s;
-              } else {
-                const shifted = applyRightHandLaneOffset(
-                  lon,
-                  lat,
-                  headingDeg,
-                  RIGHT_HAND_LANE_OFFSET_M,
-                );
-                lon = shifted[0];
-                lat = shifted[1];
-              }
-              motionCache.set(id, {
-                lastS: routeS,
-                smoothHeadingDeg: headingDeg,
-                holdBackM: prevMem?.holdBackM ?? 0,
-                lastSimTime: t,
-              });
-            } else {
-              const shifted = applyRightHandLaneOffset(
-                lon,
-                lat,
-                headingDeg,
-                RIGHT_HAND_LANE_OFFSET_M,
-              );
-              lon = shifted[0];
-              lat = shifted[1];
-            }
-
-            const age = t - rawPose.second;
-            const currentMs = Number.isFinite(runStartMs)
-              ? runStartMs + t * 1000
-              : Date.parse(rawPose.timestamp);
-            const activeLocalDev =
-              isSel &&
-              st.reportDetected.some(
-                (d) =>
-                  d.kind === "deviation" &&
-                  Date.parse(d.from) <= currentMs &&
-                  currentMs <= Date.parse(d.to),
-              );
-
-            let tone: BusHudTone = "on_time";
-            if (activeLocalDev || distToRoute > 60) {
-              tone = "deviation";
-            } else if (age > 42 || rawPose.speed_kmh < 10) {
-              tone = "late";
-            }
-
-            const entry: FrameBusEntry = {
-              id,
-              routeLabel,
-              lon,
-              lat,
-              headingDeg,
-              speedKmh: rawPose.speed_kmh,
-              tone,
-              selected: isSel,
-              onRoute,
-              routeS,
-              routePath: localRoutePath,
-            };
-            frameBuses.push(entry);
-            if (isSel) selectedEntry = entry;
-          }
+      let selectedEntry: FrameBusEntry | undefined;
+      const bundle = st.simBundle;
+      if (bundle && st.page !== "/trips") {
+        const drawingTime = st.run.source === "import" ? t : t - PRESENTATION_BUFFER_S;
+        const startMs = st.run.start!;
+        for (const bus of activeSimTrips(bundle, drawingTime).values()) {
+          const pose = sampleSmoothSimBusPose(bus, drawingTime, t, st.compiledRoutes.get(bus.route_id),
+            st.run.source === "import" ? 0 : undefined, st.alternatives);
+          if (!pose) continue;
+          const tone = classifySimBusTone(bus, pose, drawingTime, t, startMs);
+          frameBuses.push({ ...pose, id: bus.vehicle_id, routeLabel: bus.route_label,
+            selected: bus.vehicle_id === st.selected, tone, indicator: turnSignal(pose, drawingTime), tripId: bus.trip_id, departure: bus.start_s });
         }
       }
 
-      // Resolve anti-overlap headway spacing before rendering so 12m buses never intersect
-      resolveBusHeadwaySpacing(frameBuses, dt, motionCache);
+      resolveBusHeadwaySpacing(frameBuses, seek ? 0 : delta, busMotionCacheRef.current);
+      const visible = frameBuses.filter((bus) => !bus.hidden);
+      selectedEntry = visible.find((bus) => bus.selected);
+      activeBusesRef.current = visible;
+      layer.setBuses(visible);
+      const path = selectedEntry?.routePath;
+      const ribbon = selectedEntry && path && selectedEntry.routeS !== null
+        ? extractForwardPath(path, selectedEntry.routeS + 6.2, 45, 2.25, selectedEntry.laneOffset)
+        : [];
+      layer.setForwardRibbon(ribbon, selectedEntry?.tone ?? "on_time");
 
-      activeBusesRef.current = frameBuses;
-      layer.setBuses(frameBuses);
+      if (st.following && selectedEntry) followCamera(map, selectedEntry, droneStateRef.current, dt);
+      map.redraw();
 
-      // Interactive Dynamic Forward Path Ribbon (45m ahead of selected bus!)
-      if (selectedEntry) {
-        let forwardPath: Coordinate[] = [];
-        if (
-          selectedEntry.onRoute &&
-          selectedEntry.routePath &&
-          selectedEntry.routeS !== null
-        ) {
-          forwardPath = extractForwardPath(
-            selectedEntry.routePath,
-            selectedEntry.routeS + 5.5,
-            45,
-            2.25,
-            RIGHT_HAND_LANE_OFFSET_M,
-          );
-        } else {
-          forwardPath = extractOffRouteForwardPath(
-            selectedEntry.lon,
-            selectedEntry.lat,
-            selectedEntry.headingDeg,
-            45,
-            12,
-          );
+      if (st.showDevTools && container.current) {
+        fpsFrames++;
+        if (now - fpsSince >= 700) {
+          st.setFps(Math.round(1000 * fpsFrames / (now - fpsSince)));
+          fpsFrames = 0;
+          fpsSince = now;
         }
-        layer.setForwardRibbon(forwardPath, selectedEntry.tone);
-      } else {
-        layer.setForwardRibbon([], "on_time");
+        container.current.dataset.frame = JSON.stringify({
+          time: t, visible: visible.length, candidates: frameBuses.length, ribbon: ribbon.length, hud: layer.visibleHudCount,
+          selected: selectedEntry?.id, tone: selectedEntry?.tone, braking: selectedEntry?.braking, indicator: selectedEntry?.indicator,
+          model: selectedEntry && layer.modelIdFor(selectedEntry.id),
+          position: selectedEntry && [selectedEntry.lon, selectedEntry.lat, selectedEntry.headingDeg],
+          camera: st.following ? [map.getCenter().lng, map.getCenter().lat, map.getBearing()] : null,
+        });
       }
-
-      // Update close 3rd-person Tesla Drone Chase Camera (3F)
-      if (st.following && selectedEntry) {
-        followCamera(
-          map,
-          {
-            lon: selectedEntry.lon,
-            lat: selectedEntry.lat,
-            headingDeg: selectedEntry.headingDeg,
-            speedKmh: selectedEntry.speedKmh,
-          },
-          droneStateRef.current,
-          dt,
-        );
-      }
-
-      map.triggerRepaint();
     };
 
     rafId = requestAnimationFrame(tick);
@@ -1304,9 +726,11 @@ export default function MapScene({
         data-engine="maplibre-three"
         aria-label="Интерактивная 3D-карта Сургута"
       />
-      {ready && showDevTools && (
-        <div className="basemap-status" role="status">
-          OpenFreeMap · Three.js WebGL2
+      {ready && (
+        <div className="map-credit">
+          <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noreferrer">© OSM</a>
+          <a href="https://openfreemap.org" target="_blank" rel="noreferrer">OpenFreeMap</a>
+          <a href="https://www.openmaptiles.org/" target="_blank" rel="noreferrer">OpenMapTiles</a>
         </div>
       )}
       {(startup || !ready) && (

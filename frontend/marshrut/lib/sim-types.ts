@@ -1,71 +1,94 @@
+import type { Coordinate, Scenario } from "./telemetry.ts";
+
 export type AtmospherePreset = "day" | "dusk" | "night";
 export type SimDatasetId = "surgut-showcase" | "surgut-100" | "local";
+
+export type Observation = {
+  observation_id: string;
+  vehicle_id: string;
+  trip_id: string;
+  measured_at: string;
+  position: Coordinate;
+  speed_kmh: number | null;
+  heading_deg: number | null;
+  accuracy_m: number | null;
+};
+
+export type Delivery = { received_at: string; observation: Observation };
 
 export type SimStop = {
   stop_id: string;
   name: string;
-  position: [number, number];
-  planned_at?: string;
+  position: Coordinate;
 };
 
 export type SimRouteGeometry = {
   route_id: string;
   label: string;
   color: string;
-  coordinates: [number, number][];
+  coordinates: Coordinate[];
   stops: SimStop[];
 };
 
 export type SimMathDeviation = {
   start_s: number;
   end_s: number;
+  available_s: number;
   max_distance_m: number;
-  track: [number, number][];
+  track: Coordinate[];
 };
 
-export type SimMathStop = {
-  stop_id: string;
-  name: string;
-  position: [number, number];
+export type SimMathStop = SimStop & {
   planned_at: string;
   actual_at: string | null;
+  available_s: number;
+  schedule_status: string;
   status: "visited" | "missed" | "unknown";
 };
 
-export type SimBusTrip = {
+type SimMath = {
+  mode: "computed";
+  verdict: "pass" | "fail";
+  stop_coverage: number;
+  rules_revision: string;
+  data_quality: string;
+  reasons: string[];
+  deviations: SimMathDeviation[];
+  stops: SimMathStop[];
+  outlier_ids: string[];
+  outside: Record<string, number>;
+  gaps: { start_at: string; end_at: string; quality: string; reason: string }[];
+};
+
+type SimTrip = {
   vehicle_id: string;
   trip_id: string;
   route_id: string;
   route_label: string;
+  start_s: number;
+  end_s: number;
+  math: SimMath;
+};
+
+export type SimBusTrip = SimTrip & {
   rx: number[];
   mx: number[];
   lon: number[];
   lat: number[];
   spd: number[];
-  hdg: number[];
-  acc: number[];
+  hdg: (number | null)[];
+  acc: (number | null)[];
   flg: number[];
-  math?: {
-    verdict: "pass" | "fail";
-    stop_coverage: number;
-    reasons: string[];
-    deviations: SimMathDeviation[];
-    stops: SimMathStop[];
-  };
-  qa_truth?: {
-    t: number[];
-    lon: number[];
-    lat: number[];
-    events: { kind: string; start_s: number; end_s: number }[];
-  };
+  outside: number[];
+  packets: Delivery[];
 };
 
-export type SimBundle = {
-  schema: "marshrut-sim-v1";
-  id: "surgut-showcase" | "surgut-100";
-  title: string;
+export type SimRun = {
+  schema: "marshrut-sim-v2";
+  mode: "computed";
+  id: SimDatasetId | "import";
+  run_id: string;
   meta: {
-    city_id: string;
     vehicles: number;
     trips: number;
     deliveries: number;
@@ -75,20 +98,38 @@ export type SimBundle = {
     first_event_s: number;
     sample_interval_s: number;
     seed: number;
-    synthetic: boolean;
+    threshold_m: number;
+    inputs: Record<string, string>;
   };
-  center: [number, number];
+  center: Coordinate;
   routes: SimRouteGeometry[];
-  jam_corridor: {
-    coordinates: [number, number][][];
-    windows: [number, number][];
-  };
-  buses: SimBusTrip[];
+  traffic: { coordinates: Coordinate[][]; vehicle_id: string; start_s: number; end_s: number }[];
+  trips: SimTrip[];
+  deliveries: Delivery[];
+  settings: Scenario | null;
+};
+
+export type SimBundle = SimRun & { buses: SimBusTrip[] };
+
+export type SimTruth = {
+  run_id: string;
+  ground_truth: {
+    trip_id: string;
+    positions: { model_at: string; position: Coordinate }[];
+    executed_events: { kind: string; start_at: string; end_at: string }[];
+  }[];
 };
 
 export type SimCartography = {
   revision: string;
-  center: [number, number];
-  roads: [number, number][][];
-  buildings: { height_m: number; outline: [number, number][] }[];
+  center: Coordinate;
+  roads: Coordinate[][];
+  street_roads?: Coordinate[][];
+  alternatives?: Coordinate[][];
+  paths?: Coordinate[][];
+  detail_bounds?: [number, number, number, number][];
+  trees?: Coordinate[];
+  signals?: Coordinate[];
+  crossings?: Coordinate[];
+  buildings: { height_m: number; outline: Coordinate[] }[];
 };

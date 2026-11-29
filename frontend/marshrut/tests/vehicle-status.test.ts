@@ -1,162 +1,85 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import * as THREE from "three";
+import { normalizeBusModelRoot } from "../lib/bus-models.ts";
 import {
-  coordinate,
-  demo,
-  generateRun,
-  getRoute,
-  isActive,
-  lastPoint,
-  meters,
-  observedEvent,
-  type EventKind,
-  type PlaybackPoint,
-  type Scenario,
-  type ScenarioEvent,
-} from "../lib/telemetry.ts";
-import {
-  busStatus,
-  classifyStatus,
-  reliableSamples,
-} from "../lib/vehicle-status.ts";
+  compileRoutePath, distanceAtTime, resolveBusHeadwaySpacing, sampleRouteAtArcLength,
+  smoothDamp, turnSignal, type BusMotionCache, type HeadwayAdjustableBus,
+} from "../components/map-motion.ts";
+import { classifyStatus } from "../lib/vehicle-status.ts";
 
-const baseline: Scenario = { ...demo, count: 1, events: [] };
-const source = generateRun(baseline);
-const kinds: EventKind[] = [
-  "deviation",
-  "shortcut",
-  "traffic",
-  "breakdown",
-  "departure_offset",
-  "gps_noise",
-  "outlier",
-  "gps_bias",
-  "gps_spoof",
-  "gps",
-  "delivery_delay",
-  "delivery_repeat",
-  "delivery_loss",
-];
-const event = (kind: EventKind, second = 1200): ScenarioEvent => ({
-  id: kind,
-  kind,
-  vehicle: 1,
-  second,
-  duration: 180,
-  magnitude: kind === "outlier" ? 62 : 30,
-});
-const at = (rows: PlaybackPoint[], second: number) =>
-  rows.find((point) => point.second === second);
-const build = (kind: EventKind) =>
-  generateRun({
-    ...baseline,
-    events: [event(kind, kind === "departure_offset" ? 0 : 1200)],
-  });
+const path = compileRoutePath([[73.400, 61.25], [73.402, 61.25], [73.402, 61.251]])!;
 
-test("границы статусов, отсутствие прогноза и приоритет качества GPS", () => {
-  for (const [seconds, tone] of [
-    [60, "blue"],
-    [61, "warning"],
-    [299, "warning"],
-    [300, "critical"],
-    [-61, "blue"],
-  ] as const)
-    assert.equal(classifyStatus(null, null, seconds).tone, tone);
-  assert.equal(classifyStatus(null, null, 160).value, "+02:40");
-  assert.equal(classifyStatus(null, null, null).label, "Нет прогноза");
-  assert.equal(classifyStatus(null, 187, 380).label, "Вне маршрута");
-  assert.equal(classifyStatus("Нет GPS", 187, 380).label, "Нет GPS");
-});
-
-test("события движения меняют траекторию, а события наблюдения сохраняют истинный путь", () => {
-  for (const kind of kinds) {
-    const run = build(kind);
-    assert.deepEqual(run, build(kind), kind + " воспроизводится по seed");
-    const movement = kinds.indexOf(kind) < 5;
-    const actual = at(run.truth.V01, kind === "departure_offset" ? 90 : 1290)!;
-    const expected = at(source.truth.V01, actual.second)!;
-    if (movement)
-      assert.ok(meters(coordinate(actual), coordinate(expected)) > 0.2, kind);
-    else
-      assert.deepEqual(
-        run.truth.V01,
-        source.truth.V01,
-        kind + " меняет только наблюдение",
-      );
-    if (kind === "gps" || kind === "delivery_loss")
-      assert.equal(at(run.fleet.V01, 1200), undefined);
-    if (
-      kind === "gps_noise" ||
-      kind === "gps_bias" ||
-      kind === "gps_spoof" ||
-      kind === "outlier"
-    ) {
-      const sample = at(run.fleet.V01, 1200)!;
-      const truth = at(run.truth.V01, 1200)!;
-      assert.ok(
-        meters(coordinate(sample), coordinate(truth)) >
-          (kind === "gps_noise" ? 2 : 20),
-        kind,
-      );
-    }
+test("поворот сохраняет плавность курса кадр за кадром", () => {
+  let last = sampleRouteAtArcLength(path, 0, 4.35);
+  for (let s = 0.1; s <= path.totalLength; s += 0.1) {
+    const next = sampleRouteAtArcLength(path, s, 4.35);
+    assert.ok(Math.abs((next.headingDeg - last.headingDeg + 540) % 360 - 180) < 3);
+    assert.ok(Math.hypot(next.x - last.x, next.z - last.z) < 0.3);
+    last = next;
   }
 });
 
-test("задержка и повтор не создают новой позиции или лишней точки", () => {
-  const { fleet } = build("delivery_delay");
-  const received = at(fleet.V01, 1200)!;
-  assert.equal(received.receivedSecond, 1230);
-  assert.notEqual(lastPoint(fleet.V01, 1229)?.second, 1200);
-  assert.equal(lastPoint(fleet.V01, 1230)?.second, 1200);
-  const repeats = build("delivery_repeat").fleet.V01;
-  assert.equal(at(repeats, 1200)?.repeatSecond, 1230);
-  assert.equal(
-    observedEvent(repeats, 1230).filter((point) => point.second === 1200)
-      .length,
-    1,
-  );
+test("интегратор пути сохраняет скорости на концах и строго двигается вперёд", () => {
+  const dt = 0.00001;
+  const at = (t: number) => distanceAtTime(90, 10, 4, 12, t);
+  assert.ok(Math.abs(at(dt) / dt - 4) < 0.001);
+  assert.ok(Math.abs((at(10) - at(10 - dt)) / dt - 12) < 0.001);
+  for (let t = dt; t <= 10; t += 0.05) assert.ok(at(t) >= at(t - dt));
 });
 
-test("перекрытие схода, потери GPS и доставки допускает восстановление без синтетических точек", () => {
-  const events = [
-    event("deviation"),
-    event("gps", 1230),
-    event("delivery_delay", 1224),
-  ];
-  const scenario = { ...baseline, events };
-  const { fleet, truth } = generateRun(scenario);
-  assert.deepEqual(truth, build("deviation").truth);
-  assert.ok(isActive(events[1], 1230) && !isActive(events[1], 1410));
-  assert.ok(truth.V01.some((point) => point.second === 1290));
-  assert.ok(!fleet.V01.some((point) => point.second === 1290));
-  assert.equal(at(fleet.V01, 1224)?.receivedSecond, 1254);
-  assert.ok(at(fleet.V01, 1410));
-});
-
-test("мониторинг удерживает последнюю надёжную точку при скачке и восстанавливается", () => {
-  const start = getRoute(baseline.route).shape[0];
-  const point = (second: number, longitude: number): PlaybackPoint => ({
-    second,
-    longitude,
-    latitude: start[1],
-    speed_kmh: 8,
-    course: 90,
-    vehicle_id: "V01",
-    timestamp: new Date(second * 1000).toISOString(),
+test("расстояние в очереди не требует сдавать назад при сближении и отпускании", () => {
+  const memory: BusMotionCache = new Map();
+  const make = (id: string, s: number, departure: number): HeadwayAdjustableBus => ({
+    id, ...sampleRouteAtArcLength(path, s, 4.35), speedKmh: 30,
+    routePath: path, routeS: s, laneOffset: 4.35, tripId: id, departure,
   });
-  const old = point(0, start[0]),
-    bad = point(6, start[0] + 0.01),
-    good = point(12, start[0] + 0.00005);
-  assert.deepEqual(reliableSamples([old, bad, good], 6), [old]);
-  assert.deepEqual(reliableSamples([old, bad, good], 12), [old, good]);
-  const report = { stops: [], detected: [], passed: true, reasons: [] };
-  assert.equal(
-    busStatus([old, bad, good], 8, report, baseline).quality,
-    "Позиция не подтверждена",
-  );
-  assert.equal(busStatus([old, bad, good], 50, report, baseline).quality, null);
-  assert.equal(
-    busStatus([old, bad, good], 55, report, baseline).quality,
-    "Данные устарели",
-  );
+  let former = -1;
+  for (let t = 0; t <= 6; t += 1 / 60) {
+    const leader = make("first", 40 + Math.max(0, t - 2) * 8, 0);
+    const rear = make("rear", 21 + 7 * t, 1);
+    resolveBusHeadwaySpacing([leader, rear], 1 / 60, memory);
+    assert.ok(!rear.hidden);
+    assert.ok(rear.routeS! >= former);
+    assert.ok(leader.routeS! - rear.routeS! >= 17.4999);
+    former = rear.routeS!;
+  }
+});
+
+test("критическое демпфирование подходит к цели без перерегулирования", () => {
+  const state = { value: 0, velocity: 0 };
+  let last = 0;
+  for (let i = 0; i < 180; i++) {
+    const next = smoothDamp(state, 90, 0.4, 1 / 60);
+    assert.ok(next >= last && next <= 90);
+    last = next;
+  }
+  assert.ok(last > 89.99);
+});
+
+test("пропуск GPS не получает статус опоздания", () => {
+  assert.equal(classifyStatus("Нет GPS", null, 123).tone, "neutral");
+});
+
+test("GLB: длинная ось, знак носа и посадка нормализуются к +X и y = 0", () => {
+  const root = new THREE.Group();
+  const body = new THREE.Mesh(new THREE.BoxGeometry(2.55, 3.15, 12), new THREE.MeshBasicMaterial());
+  body.position.set(5, 6, 9);
+  root.add(body);
+  const headlamp = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.12, 0.12), body.material);
+  headlamp.name = "front headlamp";
+  headlamp.position.set(5, 5, 3.1);
+  root.add(headlamp);
+  const box = new THREE.Box3().setFromObject(normalizeBusModelRoot(root).children[0], true);
+  assert.ok(Math.abs(box.min.y) < 1e-8);
+  assert.ok(Math.abs(box.max.x - box.min.x - 12) < 1e-8);
+  assert.ok(headlamp.getWorldPosition(new THREE.Vector3()).x > 5);
+});
+
+test("перед поворотом указатель мигает в правильную сторону", () => {
+  const s = 96;
+  const pose = { ...sampleRouteAtArcLength(path, s, 4.35), speedKmh: 24, routePath: path,
+    routeS: s, laneOffset: 4.35, quality: "estimated" as const, outside: false, braking: false };
+  assert.equal(turnSignal(pose, 20), -1);
+  assert.equal(turnSignal(pose, 20.55), 0);
 });

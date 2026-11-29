@@ -1,11 +1,13 @@
 import * as THREE from "three";
 
+export type BusFrontAxis = "auto" | "+X" | "-X" | "+Z" | "-Z";
 export type BusModelPreset = {
   id: string;
   name: string;
   url: string;
   description: string;
   isCustom?: boolean;
+  front?: BusFrontAxis;
 };
 
 export const DEFAULT_BUS_MODELS: BusModelPreset[] = [
@@ -20,7 +22,8 @@ export const DEFAULT_BUS_MODELS: BusModelPreset[] = [
     id: "surgut-glb",
     name: "Сургут GLB (из проекта)",
     url: "/models/surgut-bus.glb",
-    description: "Модель surgut-bus.glb из репозитория",
+    description: "Низкопольный автобус из Сургута",
+    front: "+X",
   },
 ];
 
@@ -472,70 +475,67 @@ export function createDetailedProceduralBus(): THREE.Group {
   return group;
 }
 
-/**
- * Normalizes any user-supplied Blender `.glb` / `.gltf` Object3D so it drops
- * cleanly into the Surgut fleet renderer:
- *  - Auto-rotates around Y if its longest horizontal axis is Z instead of X (aligns nose -> +X)
- *  - Scales proportionally so length along X equals `targetLengthM` (default 12.0m)
- *  - Centers horizontally at X = 0, Z = 0
- *  - Places lowest point strictly on the road surface at Y = 0
- *  - Sets `castShadow = true` and `receiveShadow = true` on all meshes
- */
-export function normalizeBusModelRoot(
-  root: THREE.Object3D,
-  targetLengthM = 12.0,
-): THREE.Group {
+export async function validateBusFile(file: File) {
+  if (!file.name.toLowerCase().endsWith(".glb") || file.size > 20 * 1024 * 1024 || file.size < 24) {
+    throw new Error("Выбери модель GLB размером до 20 МБ.");
+  }
+  const bytes = await file.arrayBuffer();
+  const header = new DataView(bytes);
+  const jsonLength = header.getUint32(12, true);
+  if (header.getUint32(0, true) !== 0x46546c67 || header.getUint32(4, true) !== 2 ||
+      header.getUint32(8, true) !== file.size || jsonLength > file.size - 20 ||
+      header.getUint32(16, true) !== 0x4e4f534a) throw new Error("Файл не является моделью glTF 2.0.");
+  const gltf = JSON.parse(new TextDecoder().decode(new Uint8Array(bytes, 20, jsonLength)));
+  if (!gltf.meshes?.length || [...gltf.buffers ?? [], ...gltf.images ?? []].some(
+    (item: { uri?: string }) => item.uri && !item.uri.startsWith("data:"),
+  )) throw new Error("Нужен GLB со встроенными сеткой и текстурами.");
+  if (gltf.extensionsRequired?.includes("KHR_draco_mesh_compression")) {
+    throw new Error("Экспортируй GLB из Blender без сжатия Draco.");
+  }
+}
+
+export function normalizeBusModelRoot(root: THREE.Object3D, targetLengthM = 12, front: BusFrontAxis = "auto") {
   const wrapper = new THREE.Group();
-  wrapper.name = "normalized-bus-root";
   wrapper.add(root);
-
-  wrapper.updateMatrixWorld(true);
-  const box = new THREE.Box3().setFromObject(wrapper);
-  if (box.isEmpty()) {
-    return wrapper;
+  const box = new THREE.Box3().setFromObject(wrapper, true);
+  const size = box.getSize(new THREE.Vector3());
+  const center = box.getCenter(new THREE.Vector3());
+  if (box.isEmpty() || !Number.isFinite(size.length()) || Math.min(size.x, size.z) < 1e-5) {
+    throw new Error("У модели нет объёмной геометрии.");
   }
 
-  const size = new THREE.Vector3();
-  box.getSize(size);
-  if (
-    !Number.isFinite(size.x) ||
-    !Number.isFinite(size.y) ||
-    !Number.isFinite(size.z) ||
-    Math.max(size.x, size.y, size.z) < 1e-6
-  ) {
-    return wrapper;
+  let axis = front;
+  if (axis === "auto") {
+    const long = size.z > size.x ? "z" : "x";
+    let evidence = 0;
+    root.traverse((node) => {
+      if (!(node instanceof THREE.Mesh)) return;
+      const materials = Array.isArray(node.material) ? node.material : [node.material];
+      const label = [node.name, ...materials.map((m) => m.name)].join(" ");
+      const direction = /head.?la|head.?li|wind.?scr|windshield|front|перед|фар/i.test(label) ? 1
+        : /rear|tail|brake|зад|стоп/i.test(label) ? -1 : 0;
+      if (!direction) return;
+      const partCenter = new THREE.Box3().setFromObject(node, true).getCenter(new THREE.Vector3());
+      const off = partCenter[long] - center[long];
+      if (Math.abs(off) > size[long] * 0.26) evidence += off * direction;
+    });
+    axis = long === "x" ? (evidence < 0 ? "-X" : "+X") : (evidence < 0 ? "-Z" : "+Z");
   }
 
-  // Blender/glTF vehicles are commonly exported facing +Z/-Z; rotate to align length along +X
-  if (size.z > size.x * 1.05) {
-    root.rotation.y += Math.PI / 2;
-    wrapper.updateMatrixWorld(true);
-    box.setFromObject(wrapper);
-    box.getSize(size);
+  const rotation = { "+X": 0, "-X": Math.PI, "+Z": Math.PI / 2, "-Z": -Math.PI / 2 };
+  const alignment = new THREE.Group();
+  wrapper.add(alignment);
+  alignment.add(root);
+  alignment.rotation.y = rotation[axis];
+  box.setFromObject(wrapper, true);
+  const scale = targetLengthM / box.getSize(size).x;
+  if (size.y * scale > 5 || size.z * scale > 6 || size.y * scale < 1) {
+    throw new Error("Проверь ось носа и размеры модели автобуса.");
   }
-
-  const currentLength = Math.max(size.x, 1e-4);
-  const scale = targetLengthM / currentLength;
-  root.scale.multiplyScalar(scale);
-
-  wrapper.updateMatrixWorld(true);
-  box.setFromObject(wrapper);
-
-  const center = new THREE.Vector3();
+  alignment.scale.setScalar(scale);
+  box.setFromObject(wrapper, true);
   box.getCenter(center);
-
-  // Center X=0, Z=0 and ground bottom strictly at Y=0
-  root.position.x -= center.x;
-  root.position.z -= center.z;
-  root.position.y -= box.min.y;
-
-  wrapper.traverse((obj) => {
-    if (obj instanceof THREE.Mesh) {
-      obj.castShadow = true;
-      obj.receiveShadow = true;
-    }
-  });
-
+  alignment.position.set(-center.x, -box.min.y, -center.z);
   wrapper.updateMatrixWorld(true);
   return wrapper;
 }

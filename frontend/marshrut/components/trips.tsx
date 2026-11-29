@@ -4,53 +4,32 @@ import { useMemo } from "react";
 import {
   coordinate,
   displayTime,
-  eventPosition,
-  eventVehicle,
   labels,
   lastPoint,
   tripId,
   type Detected,
-  type ScenarioEvent,
+  type EventKind,
 } from "@/lib/telemetry";
 import { download } from "@/lib/download";
 import { useSession } from "./session";
 import { MapPanel, PanelRail, usePanels } from "./panels";
 
-function compare(expected: ScenarioEvent[], actual: Detected[], base: number) {
+function compare(expected: { kind: EventKind; from: string; to: string }[], actual: Detected[]) {
   const matches = new Set<Detected>();
   const rows = expected.map((event) => {
-    const matched = actual.find(
-      (item) =>
-        item.kind === event.kind &&
-        !matches.has(item) &&
-        (Date.parse(item.from) - base) / 1000 <=
-          event.second + event.duration + 30 &&
-        (Date.parse(item.to) - base) / 1000 >= event.second - 30,
-    );
+    const matched = actual.find((item) => item.kind === event.kind && !matches.has(item) &&
+      Date.parse(item.from) <= Date.parse(event.to) + 30_000 &&
+      Date.parse(item.to) >= Date.parse(event.from) - 30_000);
     if (matched) matches.add(matched);
-    return {
-      name: labels[event.kind],
-      plan: 1,
-      actual: matched ? 1 : 0,
-      code: matched ? "yes" : "miss",
-      position: matched?.position,
-      event,
-    };
+    return { name: labels[event.kind], plan: 1, actual: matched ? 1 : 0, position: matched?.position };
   });
-  return [
-    ...rows,
-    ...actual
-      .filter((e) => !matches.has(e))
-      .map((e) => ({
-        name: labels[e.kind],
-        plan: 0,
-        actual: 1,
-        code: "extra",
-        position: e.position,
-        event: undefined,
-      })),
-  ];
+  return [...rows, ...actual.filter((event) => !matches.has(event)).map((event) => ({
+    name: labels[event.kind], plan: 0, actual: 1, position: event.position,
+  }))];
 }
+const comparable: Record<string, EventKind> = {
+  route_deviation: "deviation", shortcut: "deviation", delivery_repeat: "delivery_repeat",
+};
 export function Trips() {
   const {
     run,
@@ -63,20 +42,21 @@ export function Trips() {
     setFocus,
     simBundle,
     showDevTools,
+    selectedSimBus,
+    selectedRows,
+    fleetTrips,
+    vehicleTrips,
+    chosenTripId,
+    setChosenTripId,
+    qaEvents,
   } = useSession();
   const selected = selectedId || fleetIds[0];
   const { close, preferences, updatePreferences } = usePanels();
   const { reportTab: tab, departureIndex: entry } = preferences;
-  const simBusMap = useMemo(() => {
-    const map = new Map(
-      (simBundle?.buses ?? []).map((b) => [b.vehicle_id, b] as const),
-    );
-    return map;
-  }, [simBundle]);
-  const simBus = selected ? simBusMap.get(selected) : undefined;
-  const tripEnd = simBus?.rx.at(-1) ?? duration;
-  const unfinished = run.source === "simulation" && cursor < tripEnd;
-  const rows = run.fleet[selected] ?? [];
+  const simBus = selectedSimBus;
+  const tripEnd = simBus?.end_s ?? duration;
+  const unfinished = run.source === "loading" || (run.source === "simulation" && !chosenTripId && cursor < tripEnd);
+  const rows = selectedRows ?? [];
   const id = simBus?.trip_id
     ? simBus.trip_id
     : /^V\d+$/.test(selected)
@@ -96,16 +76,15 @@ export function Trips() {
   );
   const chosen = departures[entry] ?? peak;
   const passedStops = report.stops.filter((stop) => stop.actual).length;
-  const expected = simBundle
-    ? []
-    : run.scenario.events.filter((e) => eventVehicle(e) === selected);
   const base = run.start ?? Date.parse(rows[0]?.timestamp ?? "");
-  const comparison = useMemo(
-    () => compare(expected, report.detected, base),
-    [expected, report.detected, base],
-  );
-  const first = rows[0],
-    last = unfinished ? lastPoint(rows, cursor) : rows.at(-1);
+  const referenceLimit = unfinished ? base + cursor * 1000 : Infinity;
+  const comparison = useMemo(() => compare((qaEvents ?? []).flatMap((event) => {
+    const kind = comparable[event.kind];
+    return kind && Date.parse(event.end_at) <= referenceLimit
+      ? [{ kind, from: event.start_at, to: event.end_at }] : [];
+  }), report.detected), [qaEvents, referenceLimit, report.detected]);
+  const first = rows[0] && (!unfinished || (rows[0].receivedSecond ?? rows[0].second) <= cursor) ? rows[0] : undefined;
+  const last = unfinished ? lastPoint(rows, cursor) : rows.at(-1);
   const name = unfinished ? "Проверяется" : report.passed ? "Зачёт" : "Незачёт";
   const timing =
     first && last
@@ -153,7 +132,7 @@ export function Trips() {
           <div className="section-heading">
             <select
               className="trip-select"
-              aria-label="Все рейсы"
+              aria-label="Автобус для отчёта"
               value={selected}
               onChange={(event) => {
                 setSelected(event.target.value);
@@ -164,7 +143,7 @@ export function Trips() {
               }}
             >
               {fleetIds.map((vehicle, i) => {
-                const bus = simBusMap.get(vehicle);
+                const bus = fleetTrips.get(vehicle);
                 const labelTrip =
                   bus?.trip_id ??
                   tripId(
@@ -191,21 +170,31 @@ export function Trips() {
               {name}
             </span>
           </div>
+          {vehicleTrips.length > 1 && <label className="dialog-field">
+            <span>Рейс автобуса</span>
+            <select value={chosenTripId} onChange={(event) => {
+              const trip = vehicleTrips.find((item) => item.trip_id === event.target.value);
+              setChosenTripId(event.target.value);
+              updatePreferences({ departureIndex: 0 });
+              const first = trip?.packets[0];
+              if (first) setFocus({ position: first.observation.position });
+            }}>
+              <option value="">Рейс на шкале времени</option>
+              {vehicleTrips.map((trip) => <option key={trip.trip_id} value={trip.trip_id}>{trip.route_label} · {trip.trip_id}</option>)}
+            </select>
+          </label>}
           <h1>Рейс {id}</h1>
           <p className="muted">
             Автобус {selected} &nbsp; / &nbsp; {routeTitle}
           </p>
           <small className="muted">
-            {timing} ·{" "}
-            {simBundle
-              ? showDevTools
-                ? `Сургут · seed ${simBundle.meta.seed}`
-                : "Сургут · городская сеть"
-              : run.source === "import"
-                ? "Загруженный трек"
-                : "Сценарий " + run.scenario.seed}{" "}
-            · Порог {run.scenario.threshold} м
+            {timing} · {run.source === "import" ? "Загруженный трек" : "Сургут"} · Порог {run.scenario.threshold} м
+            {showDevTools && report.rulesRevision && <> · {report.rulesRevision}</>}
           </small>
+          <p className="muted trip-tolerance">Допуск расписания · −5 / +15 мин</p>
+          {report.dataQuality && <p className="muted trip-tolerance">Качество данных · {
+            { sufficient: "достаточно", partial: "частично", insufficient: "недостаточно" }[report.dataQuality] ?? report.dataQuality
+          }</p>}
           <div className="trip-metrics">
             <div>
               <strong>
@@ -243,9 +232,7 @@ export function Trips() {
             {tab === "events" ? (
               <>
                 <h2>
-                  {run.source === "import" || simBundle
-                    ? "Обнаруженные события"
-                    : "Сверка событий"}
+                  {qaEvents ? "Сверка с эталоном" : "Обнаруженные события"}
                 </h2>
                 <div className="table-scroll">
                   <table>
@@ -298,52 +285,17 @@ export function Trips() {
                       {comparison.map((row, i) => (
                         <tr key={row.name + i}>
                           <td>
-                            {row.position || row.event ? (
-                              <button
-                                className="text-button"
-                                onClick={() => {
-                                  const position =
-                                    row.position ??
-                                    (row.event
-                                      ? eventPosition(run.scenario, row.event)
-                                      : undefined);
-                                  if (position) setFocus({ position });
-                                }}
-                              >
+                            {row.position ? (
+                              <button className="text-button" onClick={() => setFocus({ position: row.position! })}>
                                 {row.name}
                               </button>
-                            ) : (
-                              row.name
-                            )}
+                            ) : row.name}
                           </td>
-                          <td>
-                            {run.source === "import" || simBundle
-                              ? "—"
-                              : row.plan}
-                          </td>
+                          <td>{qaEvents ? row.plan : "—"}</td>
                           <td>{row.actual}</td>
                           <td>
-                            <span
-                              className={
-                                "pill " +
-                                (row.code === "yes"
-                                  ? "positive"
-                                  : row.code === "miss"
-                                    ? "warning"
-                                    : run.source === "import" || simBundle
-                                      ? "accent"
-                                      : "critical")
-                              }
-                            >
-                              {run.source === "import" || simBundle
-                                ? "Обнаружено"
-                                : row.code === "yes"
-                                  ? "Совпало"
-                                  : row.code === "miss"
-                                    ? unfinished
-                                      ? "Ожидается"
-                                      : "Пропущено"
-                                    : "Ложное срабатывание"}
+                            <span className={"pill " + (row.plan ? row.actual ? "positive" : "warning" : "accent")}>
+                              {row.plan ? row.actual ? "Сопоставлено" : "Не подтверждено" : "Обнаружено"}
                             </span>
                           </td>
                         </tr>
@@ -486,14 +438,10 @@ export function Trips() {
           </span>
           <span>
             <b>
-              {run.source === "import" || simBundle
-                ? report.detected.length
-                : comparison.length}
+              {qaEvents ? comparison.length : report.detected.length}
             </b>
             <small>
-              {run.source === "import" || simBundle
-                ? "обнаружено событий"
-                : "событий сверено с планом"}
+              {qaEvents ? "строк сверки" : "обнаружено событий"}
             </small>
           </span>
         </div>

@@ -30,12 +30,11 @@ import {
 import {
   coordinate,
   displayTime,
-  eventPosition,
-  getRoute,
   lastPoint,
   simulationTime,
   type Coordinate,
 } from "@/lib/telemetry";
+import { PRESENTATION_BUFFER_S, SIM_FLAG_DELAYED } from "@/lib/sim-adapter";
 import type { AtmospherePreset, SimBundle, SimDatasetId } from "@/lib/sim-types";
 import { SessionProvider, useSession, type CameraMode } from "./session";
 import { CameraPicker } from "./camera-picker";
@@ -72,94 +71,29 @@ type ShowcaseJump = {
 };
 
 function showcaseJumps(bundle: SimBundle): ShowcaseJump[] {
-  const jamWindow = bundle.jam_corridor.windows[0];
-  const jamLine = bundle.jam_corridor.coordinates[0];
-  const jamFocus = jamLine?.length
-    ? jamLine[Math.floor(jamLine.length / 2)]
-    : bundle.center;
-  let trafficEventSecond: number | undefined;
-  let trafficVehicleId: string | undefined;
-  for (const bus of bundle.buses) {
-    const evt = bus.qa_truth?.events.find((e) => /traffic|jam/i.test(e.kind));
-    if (evt) {
-      trafficEventSecond = Math.round(evt.start_s + 15);
-      trafficVehicleId = bus.vehicle_id;
-      break;
-    }
+  const jumps: ShowcaseJump[] = [];
+  const jam = bundle.traffic[0];
+  if (jam) {
+    const line = jam.coordinates[0];
+    jumps.push({ id: "jam", label: "Затор", second: jam.start_s + 15,
+      vehicleId: bundle.buses[0]?.vehicle_id, focus: line?.[Math.floor(line.length / 2)] });
   }
-  const jamSecond = jamWindow
-    ? Math.min(bundle.meta.duration_s, Math.round(jamWindow[0] + 15))
-    : trafficEventSecond !== undefined
-      ? Math.min(bundle.meta.duration_s, trafficEventSecond)
-      : Math.min(bundle.meta.duration_s, Math.round(bundle.meta.first_event_s));
-
-  let gpsEvent: { vehicleId: string; second: number; focus?: Coordinate } | null =
-    null;
-  for (const bus of bundle.buses) {
-    const evt = bus.qa_truth?.events.find((e) =>
-      /gps|drift|loss|outage|outlier|spoof|bias|delay/i.test(e.kind),
-    );
-    if (evt) {
-      const idx = bus.rx.findIndex((t) => t >= evt.start_s);
-      const pos: Coordinate | undefined =
-        idx >= 0 ? [bus.lon[idx], bus.lat[idx]] : undefined;
-      gpsEvent = {
-        vehicleId: bus.vehicle_id,
-        second: Math.min(bundle.meta.duration_s, Math.round(evt.start_s + 10)),
-        focus: pos,
-      };
-      break;
-    }
+  const gps = bundle.buses.find((bus) => bus.flg.some((flag) => flag & SIM_FLAG_DELAYED));
+  if (gps) {
+    const index = gps.flg.findIndex((flag) => flag & SIM_FLAG_DELAYED);
+    jumps.push({ id: "gps", label: "Сбой GPS", second: Math.max(0, gps.mx[index] - 8),
+      vehicleId: gps.vehicle_id, focus: gps.packets[index].observation.position });
   }
-
-  let bestDev: {
-    vehicleId: string;
-    second: number;
-    distanceM: number;
-    focus?: Coordinate;
-  } | null = null;
-  for (const bus of bundle.buses) {
-    for (const dev of bus.math?.deviations ?? []) {
-      if (!bestDev || dev.max_distance_m > bestDev.distanceM) {
-        const mid = dev.track.length
-          ? dev.track[Math.floor(dev.track.length / 2)]
-          : undefined;
-        bestDev = {
-          vehicleId: bus.vehicle_id,
-          second: Math.min(
-            bundle.meta.duration_s,
-            Math.round((dev.start_s + dev.end_s) / 2),
-          ),
-          distanceM: Math.round(dev.max_distance_m),
-          focus: mid,
-        };
-      }
-    }
+  const detour = bundle.buses
+    .flatMap((bus) => bus.math.deviations.map((event) => ({ bus, event })))
+    .sort((a, b) => b.event.max_distance_m - a.event.max_distance_m)[0];
+  if (detour) {
+    const { bus, event } = detour;
+    const second = (event.start_s + event.end_s) / 2;
+    jumps.push({ id: "detour", label: "Объезд маршрута", second: second + PRESENTATION_BUFFER_S,
+      vehicleId: bus.vehicle_id, focus: bus.packets.find((_, i) => bus.mx[i] >= second)?.observation.position });
   }
-
-  return [
-    {
-      id: "jam",
-      label: "Затор на 30 лет Победы",
-      second: jamSecond,
-      vehicleId: trafficVehicleId ?? bundle.buses[0]?.vehicle_id,
-      focus: jamFocus,
-    },
-    {
-      id: "gps",
-      label: "Сбой GPS",
-      second: gpsEvent?.second ?? Math.round(bundle.meta.first_event_s),
-      vehicleId: gpsEvent?.vehicleId ?? bundle.buses[0]?.vehicle_id,
-      focus: gpsEvent?.focus ?? bundle.center,
-    },
-    {
-      id: "detour",
-      label: "Объезд маршрута",
-      second: bestDev?.second ?? Math.round(bundle.meta.peak_at_s),
-      vehicleId: bestDev?.vehicleId ?? bundle.buses[1]?.vehicle_id,
-      focus: bestDev?.focus ?? bundle.center,
-    },
-  ];
+  return jumps;
 }
 
 export function Workspace({ children }: { children: ReactNode }) {
@@ -173,7 +107,7 @@ export function Workspace({ children }: { children: ReactNode }) {
 }
 function Shell({ children }: { children: ReactNode }) {
   const page = usePathname();
-  const { close } = usePanels();
+  const { close, open } = usePanels();
   const {
     cameraMode,
     setCameraMode,
@@ -182,8 +116,6 @@ function Shell({ children }: { children: ReactNode }) {
     setOverlay,
     overlay,
     run,
-    draft,
-    setDraft,
     cursor,
     duration,
     selected,
@@ -191,6 +123,9 @@ function Shell({ children }: { children: ReactNode }) {
     setFocus,
     transport,
     setTransport,
+    togglePlayback,
+    qaError,
+    selectedRows,
     datasetId,
     setDatasetId,
     simBundle,
@@ -248,28 +183,15 @@ function Shell({ children }: { children: ReactNode }) {
     }
     setCameraMode(mode);
   }
-  const current = lastPoint(run.fleet[selected] ?? [], cursor);
-  const canFollow =
-    Boolean(selected && (current || run.truth?.[selected]?.length)) &&
-    page !== "/trips";
-
+  const current = lastPoint(selectedRows ?? [], cursor);
+  const canFollow = Boolean(selected && current) && page !== "/trips";
   function locate() {
-    const event = draft.events[0];
-    setFocus({
-      position:
-        page === "/simulator" && event && !simBundle
-          ? eventPosition(draft, event)
-          : current
-            ? coordinate(current)
-            : simBundle
-              ? simBundle.center
-              : getRoute(run.scenario.route).shape[0],
-    });
+    setFocus({ position: current ? coordinate(current) : simBundle?.center ?? [73.4384, 61.2545] });
   }
 
   const jumps = useMemo(
     () =>
-      simBundle && simBundle.id === "surgut-showcase"
+      simBundle && simBundle.id !== "import"
         ? showcaseJumps(simBundle)
         : [],
     [simBundle],
@@ -283,10 +205,10 @@ function Shell({ children }: { children: ReactNode }) {
     return raw.slice(0, 5);
   }, [run.start, run.scenario, cursor]);
 
-  const activeRate = simBundle ? playbackRate : draft.rate;
+  const activeRate = playbackRate;
   const showMonitoringDock =
     page === "/monitoring" &&
-    (Boolean(simBundle) || run.source === "simulation");
+    run.source === "simulation";
 
   const tripDateLabel = useMemo(() => {
     if (!simBundle?.meta.start_at) return "28 ноября 2026";
@@ -299,22 +221,6 @@ function Shell({ children }: { children: ReactNode }) {
       year: "numeric",
     }).format(new Date(parsed));
   }, [simBundle]);
-
-  function togglePlayback() {
-    if (transport.playing) {
-      setTransport({ ...transport, playing: false });
-      return;
-    }
-    const nextSeconds = cursor >= duration ? 0 : cursor;
-    setTransport({ seconds: nextSeconds, playing: true });
-  }
-
-  function selectSpeed(rate: number) {
-    setPlaybackRate(rate);
-    if (!simBundle) {
-      setDraft((prev) => ({ ...prev, rate }));
-    }
-  }
 
   return (
     <div className="workspace">
@@ -330,7 +236,10 @@ function Shell({ children }: { children: ReactNode }) {
             role="group"
             aria-label="Источник данных"
           >
-            {datasetOptions.map(([id, label]) => (
+            {datasetOptions.map(([id, label]) => id === "local" ? (
+              <Link key={id} href="/simulator" aria-current={simBundle?.id === "local" ? "true" : undefined}
+                onClick={() => open("simulator", "/simulator")}>{label}</Link>
+            ) : (
               <button
                 key={id}
                 type="button"
@@ -426,9 +335,10 @@ function Shell({ children }: { children: ReactNode }) {
               <span>Трек</span>
             </button>
           )}
-          {(simLoading || simError || (showDevTools && fps > 0)) && (
+          {(simLoading || simError) && (
             <span
               className="glass capsule online live-badge"
+              role={simError ? "alert" : "status"}
               title={simError || undefined}
             >
               <i
@@ -439,11 +349,7 @@ function Shell({ children }: { children: ReactNode }) {
               />
               {simError ? (
                 <span>Ошибка</span>
-              ) : simLoading ? (
-                <span>Загрузка…</span>
-              ) : (
-                <span className="fps-readout-inline">{Math.round(fps)} FPS</span>
-              )}
+              ) : <span>Рассчитываем…</span>}
             </span>
           )}
           <div className="layers-menu" ref={layersMenuRef}>
@@ -475,7 +381,8 @@ function Shell({ children }: { children: ReactNode }) {
                   <input
                     type="checkbox"
                     className="glass-toggle"
-                    checked={showQaTruth}
+                    disabled={!simBundle || simBundle.id === "import"}
+                    checked={showQaTruth && simBundle?.id !== "import"}
                     onChange={(e) => setShowQaTruth(e.target.checked)}
                   />
                 </label>
@@ -491,10 +398,17 @@ function Shell({ children }: { children: ReactNode }) {
                     onChange={(e) => setShowDevTools(e.target.checked)}
                   />
                 </label>
+                {!!qaError && showQaTruth && <p role="alert">{qaError}</p>}
                 {showDevTools && (
                   <div className="layers-dev-readout">
                     <span>Кадров в секунду</span>
-                    <b>{fps > 0 ? `${Math.round(fps)} FPS` : "—"}</b>
+                    <b>{fps > 0 ? `${fps} FPS` : "—"}</b>
+                    {simBundle && <>
+                      <span>Время прогона</span><b>{displayTime(run.start! + cursor * 1000)}</b>
+                      <span>Оценка движения</span><b>Буфер {PRESENTATION_BUFFER_S} с</b>
+                      <label className="replay-key"><span>Ключ прогона</span><input readOnly value={simBundle.run_id}
+                        onFocus={(event) => event.target.select()} aria-label="Ключ прогона" /></label>
+                    </>}
                   </div>
                 )}
               </div>
@@ -509,6 +423,7 @@ function Shell({ children }: { children: ReactNode }) {
           (showMonitoringDock ? " has-sim-dock" : "")
         }
       >
+        {simError && !simBundle && !simLoading && <p className="glass initial-run-error" role="alert">{simError}</p>}
         {children}
         <MapPanel id="legend">
           <div className="legend" aria-label="Обозначения маршрута">
@@ -518,7 +433,7 @@ function Shell({ children }: { children: ReactNode }) {
             </span>
             <span>
               <i />
-              Факт
+              GPS-трек · короткие участки оценены
             </span>
             <span>
               <i />
@@ -549,7 +464,7 @@ function Shell({ children }: { children: ReactNode }) {
               <b>{currentClock}</b>
               <small>
                 {simBundle
-                  ? `${simBundle.meta.vehicles} авт. на линии`
+                  ? `${simBundle.meta.vehicles} авт. · ${simBundle.meta.trips} рейсов`
                   : "Городская сеть"}
               </small>
             </div>
@@ -579,7 +494,7 @@ function Shell({ children }: { children: ReactNode }) {
                   key={rate}
                   type="button"
                   aria-pressed={activeRate === rate}
-                  onClick={() => selectSpeed(rate)}
+                  onClick={() => setPlaybackRate(rate)}
                 >
                   ×{rate}
                 </button>

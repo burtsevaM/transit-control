@@ -3,18 +3,15 @@
 import { ArrowRight } from "lucide-react";
 import { useMemo, useState } from "react";
 import {
-  analyze,
   coordinate,
   displayTime,
-  distanceToRoute,
-  getRoute,
   labels,
   lastPoint,
-  observedEvent,
   tripId,
 } from "@/lib/telemetry";
-import type { SimBusTrip, SimRouteGeometry } from "@/lib/sim-types";
-import { SIM_FLAG_DELAYED, sampleSimBusPose } from "@/lib/sim-adapter";
+import type { SimBusTrip } from "@/lib/sim-types";
+import { MAX_INTERP_GAP_S, simTripRows } from "@/lib/sim-adapter";
+import { classifySimBusTone } from "./map-motion";
 import { useSession } from "./session";
 import { MapPanel, PanelRail, usePanels } from "./panels";
 import { GpsDetails, VehiclePanel } from "./vehicle-panels";
@@ -46,79 +43,27 @@ export function Monitoring() {
     fleetIds,
     report,
     simBundle,
+    fleetTrips,
+    selectedRows,
   } = useSession();
   const { close, preferences, updatePreferences } = usePanels();
   const [expandedEvent, setExpandedEvent] = useState("");
   const { query, fleetFilter: tab } = preferences;
-  const rows = run.fleet[selected];
+  const rows = selectedRows;
   const thisRow = lastPoint(rows ?? [], cursor);
-  const visibleReport = useMemo(
-    () =>
-      run.source === "demo"
-        ? analyze(observedEvent(rows ?? [], cursor), run.scenario)
-        : report,
-    [run.source, run.scenario, report, rows, cursor],
-  );
-
-  const simBusMap = useMemo(() => {
-    const map = new Map<string, SimBusTrip>();
-    if (simBundle) {
-      for (const bus of simBundle.buses) map.set(bus.vehicle_id, bus);
-    }
-    return map;
-  }, [simBundle]);
-
-  const simRouteMap = useMemo(() => {
-    const map = new Map<string, SimRouteGeometry>();
-    if (simBundle) {
-      for (const r of simBundle.routes) map.set(r.route_id, r);
-    }
-    return map;
-  }, [simBundle]);
-
-  // Обновляем сводку парка с шагом 1 с, чтобы 100 автобусов не нагружали 60 FPS сцену.
+  const visibleReport = report;
   const cursorWhole = Math.floor(cursor);
-  const fleet = useMemo(() => {
-    const fallbackRoute = getRoute(run.scenario.route);
-    const inJamWindow = Boolean(
-      simBundle?.jam_corridor.windows.some(
-        ([startS, endS]) => cursorWhole >= startS && cursorWhole <= endS,
-      ),
-    );
-    return fleetIds.map((id, index) => {
-      const simBus = simBusMap.get(id);
-      const points = run.fleet[id] ?? [];
+  const fleet = useMemo(() => fleetIds.map((id, index) => {
+      const simBus = fleetTrips.get(id);
+      const points = simBus ? simTripRows(simBus) : [];
       const last = lastPoint(points, cursorWhole);
-      const previous = last && lastPoint(points, last.second - 0.001);
-      const offline = Boolean(last && cursorWhole - last.second > 42);
-      const routeShape =
-        (simBus ? simRouteMap.get(simBus.route_id)?.coordinates : undefined) ??
-        fallbackRoute.shape;
-      const activeMathDev = simBus?.math?.deviations.some(
-        (d) => d.start_s <= cursorWhole && cursorWhole <= d.end_s,
-      );
-      const departure = Boolean(
-        !offline &&
-        (activeMathDev ||
-          (last &&
-            previous &&
-            last.second - previous.second <= 42 &&
-            routeShape.length >= 2 &&
-            distanceToRoute(coordinate(last), routeShape) >
-              Math.min(run.scenario.threshold, 60) &&
-            distanceToRoute(coordinate(previous), routeShape) >
-              Math.min(run.scenario.threshold, 60))),
-      );
-      const simPose = simBus
-        ? sampleSimBusPose(simBus, cursorWhole, true)
-        : null;
-      const late = Boolean(
-        !departure &&
-          (offline ||
-            (simPose &&
-              ((simPose.flags & SIM_FLAG_DELAYED) !== 0 ||
-                (inJamWindow && simPose.speedKmh < 10)))),
-      );
+      const offline = Boolean(last && cursorWhole - last.second > MAX_INTERP_GAP_S && cursorWhole < (simBus?.end_s ?? 0));
+      const outside = Boolean(simBus && last?.observationId && simBus.math.outside[last.observationId]);
+      const tone = simBus && last && !offline
+        ? classifySimBusTone(simBus, { outside }, cursorWhole, cursorWhole, run.start!)
+        : "on_time";
+      const departure = tone === "deviation";
+      const late = tone === "late";
       const routeLabel = simBus?.route_label
         ? /^маршрут/i.test(simBus.route_label)
           ? simBus.route_label
@@ -138,17 +83,7 @@ export function Monitoring() {
         routeLabel,
         routeBadge,
       };
-    });
-  }, [
-    fleetIds,
-    run.fleet,
-    run.scenario.route,
-    run.scenario.threshold,
-    simBundle,
-    simBusMap,
-    simRouteMap,
-    cursorWhole,
-  ]);
+  }), [fleetIds, fleetTrips, run.start, run.scenario.route, cursorWhole]);
 
   const offline = fleet.filter((entry) => entry.offline).length;
   const visibleFleet = fleet.filter(
@@ -204,7 +139,7 @@ export function Monitoring() {
           kind: "deviation",
           detail: Math.round(dev.max_distance_m) + " м",
           position: pos,
-          second: dev.start_s,
+          second: dev.available_s,
         });
       }
     }

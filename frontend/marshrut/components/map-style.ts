@@ -1,3 +1,4 @@
+import type { FilterSpecification } from "maplibre-gl";
 import type {
   Map as MapLibreMap,
   SkySpecification,
@@ -65,17 +66,17 @@ export const ATMOSPHERE_PALETTES: Record<AtmospherePreset, AtmospherePalette> =
       roadCasingMinor: "#c3cad1",
       roadCasingMajor: "#d0d6dd",
       roadCasingTrunk: "#d6dce3",
-      roadMinor: "#5f6772",
-      roadSecondary: "#525a64",
-      roadPrimary: "#474e57",
-      roadTrunk: "#404750",
+      roadMinor: "#747470",
+      roadSecondary: "#656663",
+      roadPrimary: "#60615e",
+      roadTrunk: "#565958",
       roadCenterline: "#f1f5f9",
       roadCenterlineOpacity: 0.82,
       rail: "#9aa3ad",
       buildingFill: "#d6d1c8",
       buildingExtrusionBase: "#d4cfc5",
       buildingExtrusionTop: "#ece8df",
-      buildingExtrusionOpacity: 0.96,
+      buildingExtrusionOpacity: 1,
       labelRoad: "#23303d",
       labelRoadHalo: "rgba(255, 255, 255, 0.94)",
       labelPlace: "#1f2e3a",
@@ -83,15 +84,15 @@ export const ATMOSPHERE_PALETTES: Record<AtmospherePreset, AtmospherePalette> =
       labelWater: "#316a7d",
       labelWaterHalo: "rgba(236, 248, 252, 0.9)",
       routeCasing: "#ffffff",
-      routePlan: "#2563eb",
+      routePlan: "#386caa",
       routeActual: "#0e7490",
-      routeDeviation: "#dc2626",
+      routeDeviation: "#b53a35",
       routeTraffic: "#ea580c",
       routeQaTruth: "#15803d",
       stopFill: "#ffffff",
-      stopStroke: "#2563eb",
+      stopStroke: "#386caa",
       sky: {
-        "sky-color": "#73baf2",
+        "sky-color": "#8ec0e0",
         "horizon-color": "#e6f2fb",
         "fog-color": "#e6eef2",
         "sky-horizon-blend": 0.72,
@@ -122,7 +123,7 @@ export const ATMOSPHERE_PALETTES: Record<AtmospherePreset, AtmospherePalette> =
       buildingFill: "#28313f",
       buildingExtrusionBase: "#293240",
       buildingExtrusionTop: "#3c485b",
-      buildingExtrusionOpacity: 0.94,
+      buildingExtrusionOpacity: 1,
       labelRoad: "#c3cfde",
       labelRoadHalo: "rgba(18, 24, 34, 0.92)",
       labelPlace: "#e2eaf3",
@@ -130,9 +131,9 @@ export const ATMOSPHERE_PALETTES: Record<AtmospherePreset, AtmospherePalette> =
       labelWater: "#6a96ba",
       labelWaterHalo: "rgba(14, 24, 38, 0.9)",
       routeCasing: "#141b24",
-      routePlan: "#2563eb",
+      routePlan: "#386caa",
       routeActual: "#0e7490",
-      routeDeviation: "#dc2626",
+      routeDeviation: "#b53a35",
       routeTraffic: "#ea580c",
       routeQaTruth: "#16a34a",
       stopFill: "#1f2733",
@@ -169,7 +170,7 @@ export const ATMOSPHERE_PALETTES: Record<AtmospherePreset, AtmospherePalette> =
       buildingFill: "#1a222e",
       buildingExtrusionBase: "#19202b",
       buildingExtrusionTop: "#283344",
-      buildingExtrusionOpacity: 0.94,
+      buildingExtrusionOpacity: 1,
       labelRoad: "#9db0c7",
       labelRoadHalo: "rgba(10, 14, 20, 0.95)",
       labelPlace: "#d2dfee",
@@ -177,9 +178,9 @@ export const ATMOSPHERE_PALETTES: Record<AtmospherePreset, AtmospherePalette> =
       labelWater: "#5680a6",
       labelWaterHalo: "rgba(8, 15, 25, 0.92)",
       routeCasing: "#0c1118",
-      routePlan: "#2563eb",
+      routePlan: "#386caa",
       routeActual: "#0e7490",
-      routeDeviation: "#dc2626",
+      routeDeviation: "#b53a35",
       routeTraffic: "#ea580c",
       routeQaTruth: "#16a34a",
       stopFill: "#171f2b",
@@ -328,15 +329,7 @@ export function createMapStyle(
         minzoom: 12,
         paint: {
           "fill-color": p.buildingFill,
-          "fill-opacity": [
-            "interpolate",
-            ["linear"],
-            ["zoom"],
-            12,
-            0.28,
-            14,
-            0.78,
-          ],
+          "fill-opacity": 1,
         },
       },
       // Sidewalk & curb casings
@@ -565,7 +558,7 @@ export function createMapStyle(
           "line-dasharray": [5, 4],
         },
       },
-      // Citywide 3D building context outside/under our high-detail Three.js 861-building zone
+      // Citywide volume beyond the detailed OSM neighborhoods.
       {
         id: "citywide-buildings-3d",
         type: "fill-extrusion",
@@ -585,8 +578,7 @@ export function createMapStyle(
             35,
             p.buildingExtrusionTop,
           ],
-          // Slightly recessed height (0.86x) so our Three.js shadow-casting Surgut buildings
-          // cleanly envelop overlapping footprints with zero z-fighting.
+          // Scale-in at the same zoom as the volumetric layer.
           "fill-extrusion-height": [
             "interpolate",
             ["linear"],
@@ -594,7 +586,7 @@ export function createMapStyle(
             13.5,
             0,
             14.3,
-            ["*", ["coalesce", ["get", "render_height"], 10], 0.86],
+            ["coalesce", ["get", "render_height"], 10],
           ],
           "fill-extrusion-base": [
             "coalesce",
@@ -776,4 +768,14 @@ export function applyAtmosphereToMap(
   } catch {
     /* Older contexts without sky support fail safely */
   }
+}
+
+export function maskDetailedBuildings(map: MapLibreMap, bounds: [number, number, number, number][]) {
+  if (!bounds.length || !map.getLayer("citywide-buildings-3d")) return;
+  const inside = bounds.map(([w, s, e, n]) => ["within", {
+    type: "Polygon",
+    coordinates: [[[w - 0.0003, s - 0.00015], [e + 0.0003, s - 0.00015],
+      [e + 0.0003, n + 0.00015], [w - 0.0003, n + 0.00015], [w - 0.0003, s - 0.00015]]],
+  }]);
+  map.setFilter("citywide-buildings-3d", ["!", ["any", ...inside]] as FilterSpecification);
 }

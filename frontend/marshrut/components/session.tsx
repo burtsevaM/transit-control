@@ -11,15 +11,9 @@ import {
   type ReactNode,
 } from "react";
 import {
-  analyze,
   coordinate,
-  demo,
-  demoCursor,
+  defaultScenario,
   distanceToRoute,
-  durationFor,
-  generateRun,
-  getRoute,
-  lastPoint,
   observedEvent,
   type Coordinate,
   type Fleet,
@@ -28,36 +22,61 @@ import {
   type Scenario,
 } from "@/lib/telemetry";
 import {
-  busStatus,
   classifyStatus,
   freshness,
   reliableSamples,
   routeMeasure,
 } from "@/lib/vehicle-status";
-import { simBundleToSessionData, simBusToReport } from "@/lib/sim-adapter";
-import type { BusModelPreset } from "@/lib/bus-models";
+import {
+  activeSimTrips, hydrateRun, PRESENTATION_BUFFER_S, simBundleToSessionData, simBusToReport, simTripRows, tripPosition, truthRows,
+} from "@/lib/sim-adapter";
+import { replaySecond, resumeSecond, type ReplayClock } from "@/lib/replay-clock";
+import type { BusFrontAxis, BusModelPreset } from "@/lib/bus-models";
 import type {
   AtmospherePreset,
   SimBundle,
   SimBusTrip,
   SimCartography,
   SimDatasetId,
+  SimRun,
+  SimTruth,
 } from "@/lib/sim-types";
 
 type Run = {
   scenario: Scenario;
   fleet: Fleet;
-  truth?: Fleet;
   start?: number;
-  end?: number;
-  source: "demo" | "simulation" | "import";
+  source: "loading" | "simulation" | "import";
 };
 export type CameraMode = "2D" | "3D" | "3F";
 type Transport = { seconds: number; playing: boolean };
 type Focus = { position: Coordinate };
+type Snapshot = { key: string; second: number; playing: boolean; rate: number; at: number; selected?: string };
+const sessionKey = "marshrut.replay.v2";
+const emptyReport: Report = { stops: [], detected: [], passed: false, reasons: [] };
+
+function readSnapshot(): Snapshot | null {
+  try {
+    const value = JSON.parse(sessionStorage.getItem(sessionKey) ?? "null");
+    if (!value || !/^[a-f0-9]{64}$/.test(value.key) ||
+        ![value.second, value.at, value.rate].every(Number.isFinite)) return null;
+    return value;
+  } catch {
+    return null;
+  }
+}
+
+async function getJson<T>(url: string, options: RequestInit) {
+  const response = await fetch(url, options);
+  if (!response.ok) {
+    const info = await response.json().catch(() => ({}));
+    throw new Error(info.error ?? `Ошибка сервера (HTTP ${response.status}).`);
+  }
+  return response.json() as Promise<T>;
+}
 
 function computeSimBusStatus(
-  bus: SimBusTrip,
+  bus: SimBusTrip | undefined,
   points: PlaybackPoint[],
   cursor: number,
   report: Report,
@@ -80,8 +99,8 @@ function computeSimBusStatus(
   const hasShape = routeCoords.length >= 2;
   const currentDistance =
     last && hasShape ? distanceToRoute(coordinate(last), routeCoords) : 0;
-  const activeMathDeviation = bus.math?.deviations.find(
-    (d) => d.start_s <= cursor && cursor <= d.end_s,
+  const activeMathDeviation = bus?.math.deviations.find(
+    (d) => d.available_s <= cursor && d.start_s <= cursor && cursor <= d.end_s,
   );
   const departure = !quality
     ? activeMathDeviation
@@ -89,9 +108,9 @@ function computeSimBusStatus(
       : last &&
           previous &&
           hasShape &&
-          currentDistance > threshold &&
+          currentDistance > threshold + (last.accuracyM ?? 0) &&
           last.second - previous.second <= freshness &&
-          distanceToRoute(coordinate(previous), routeCoords) > threshold
+          distanceToRoute(coordinate(previous), routeCoords) > threshold + (previous.accuracyM ?? 0)
         ? currentDistance
         : null
     : null;
@@ -141,21 +160,14 @@ function computeSimBusStatus(
 }
 
 function useSessionState() {
-  const [draft, setDraft] = useState(demo);
-  const [run, setRun] = useState<Run>(() => ({
-    scenario: demo,
-    ...generateRun(demo),
-    source: "demo",
-  }));
-  const [selected, setSelected] = useState("V01");
-  const [transport, setTransport] = useState<Transport>({
-    seconds: 0,
-    playing: false,
-  });
-  const [focus, setFocus] = useState<Focus | null>(() => {
-    const point = lastPoint(run.fleet.V01, demoCursor);
-    return point ? { position: coordinate(point) } : null;
-  });
+  const [draft, setDraft] = useState(defaultScenario);
+  const [run, setRun] = useState<Run>({ scenario: defaultScenario, fleet: {}, source: "loading" });
+  const [selected, selectVehicle] = useState("");
+  const [chosenTripId, setChosenTripId] = useState("");
+  const [transport, setTransportState] = useState<Transport>({ seconds: 0, playing: false });
+  const clock = useRef<ReplayClock>({ second: 0, at: 0, rate: 2, playing: false, limit: 0 });
+  const getReplaySecond = useCallback((now = performance.now()) => replaySecond(clock.current, now), []);
+  const [focus, setFocus] = useState<Focus | null>(null);
   const [cameraMode, setCameraMode] = useState<CameraMode>("3D");
   const [eventId, setEventId] = useState("");
   const [altitude, setAltitude] = useState(90);
@@ -167,14 +179,16 @@ function useSessionState() {
   const [cartography, setCartography] = useState<SimCartography | null>(null);
   const [atmosphere, setAtmosphere] = useState<AtmospherePreset>("day");
   const [showQaTruth, setShowQaTruth] = useState(false);
+  const [qaResult, setQaResult] = useState<SimTruth | null>(null);
+  const [qaError, setQaError] = useState("");
   const [showDevTools, setShowDevTools] = useState(false);
   const [simLoading, setSimLoading] = useState(false);
   const [simError, setSimError] = useState("");
-  const [playbackRate, setPlaybackRate] = useState(2);
+  const [playbackRate, setRateState] = useState(2);
   const [fps, setFps] = useState(0);
 
   const [defaultBusModelId, setDefaultBusModelId] =
-    useState("procedural-liaz");
+    useState("surgut-glb");
   const [busModelOverrides, setBusModelOverrides] = useState<
     Record<string, string>
   >({});
@@ -204,7 +218,7 @@ function useSessionState() {
   );
 
   const registerCustomBusModel = useCallback(
-    (file: File, targetVehicleId?: string) => {
+    (file: File, targetVehicleId: string | undefined, front: BusFrontAxis) => {
       const url = URL.createObjectURL(file);
       customModelUrls.current.push(url);
       const cleanName =
@@ -216,19 +230,73 @@ function useSessionState() {
         url,
         description: `Загружено из Blender (${file.name})`,
         isCustom: true,
+        front,
       };
       setCustomBusModels((prev) => [...prev, preset]);
       if (targetVehicleId) {
         setBusModelForVehicle(targetVehicleId, id);
       } else {
         setDefaultBusModelId(id);
+        setBusModelOverrides({});
       }
       return id;
     },
     [setBusModelForVehicle],
   );
 
-  const bundleCache = useRef<Partial<Record<SimDatasetId, SimBundle>>>({});
+  const runningRequest = useRef<AbortController | null>(null);
+  const runKey = useRef<string | null>(null);
+  const selectedRef = useRef("");
+  const saveSnapshot = useCallback(() => {
+    if (!runKey.current) return;
+    const state = clock.current;
+    const at = Date.now();
+    const snapshot: Snapshot = {
+      key: runKey.current, second: getReplaySecond(), playing: state.playing,
+      rate: state.rate, at, selected: selectedRef.current,
+    };
+    try { sessionStorage.setItem(sessionKey, JSON.stringify(snapshot)); } catch {}
+  }, [getReplaySecond]);
+
+  const setSelected = useCallback((id: string) => {
+    selectedRef.current = id;
+    selectVehicle(id);
+    setChosenTripId("");
+    saveSnapshot();
+  }, [saveSnapshot]);
+
+  const setTransport = useCallback(({ seconds, playing }: Transport) => {
+    const state = clock.current;
+    state.second = Math.max(0, Math.min(state.limit, seconds));
+    state.at = performance.now();
+    state.playing = playing && state.second < state.limit;
+    setTransportState({ seconds: state.second, playing: state.playing });
+    saveSnapshot();
+  }, [saveSnapshot]);
+
+  const togglePlayback = useCallback(() => {
+    const second = getReplaySecond();
+    const state = clock.current;
+    setTransport({ seconds: second >= state.limit ? 0 : second, playing: !state.playing });
+  }, [getReplaySecond, setTransport]);
+
+  const setPlaybackRate = useCallback((rate: number) => {
+    clock.current.second = getReplaySecond();
+    clock.current.at = performance.now();
+    clock.current.rate = rate;
+    setRateState(rate);
+    saveSnapshot();
+  }, [getReplaySecond, saveSnapshot]);
+
+  useEffect(() => {
+    if (!transport.playing) return;
+    const timer = window.setInterval(() => {
+      const seconds = getReplaySecond();
+      if (seconds >= clock.current.limit) setTransport({ seconds, playing: false });
+      else setTransportState({ seconds, playing: true });
+    }, 250);
+    return () => window.clearInterval(timer);
+  }, [getReplaySecond, setTransport, transport.playing]);
 
   // Sync atmosphere dataset attribute & color-scheme on <html>
   useEffect(() => {
@@ -254,187 +322,125 @@ function useSessionState() {
     return () => controller.abort();
   }, []);
 
-  const applySimBundle = useCallback((bundle: SimBundle) => {
+  const applySimBundle = useCallback((bundle: SimBundle, saved: Snapshot | null) => {
     const data = simBundleToSessionData(bundle);
-    setSimBundle(bundle);
-    setRun({
-      scenario: data.scenario,
-      fleet: data.fleet,
-      truth: data.truth,
-      start: data.start,
-      end: data.end,
-      source: "simulation",
-    });
-    setSelected(data.initialSelected);
-    setTransport({ seconds: data.initialCursor, playing: true });
-    setFocus({ position: data.initialFocus });
-    setSimError("");
-    setSimLoading(false);
-  }, []);
+    const source = bundle.id === "import" ? "import" : "simulation";
+    const limit = bundle.meta.duration_s;
+    const rate = saved?.rate ?? clock.current.rate;
+    const seconds = source === "import" ? limit : saved
+      ? resumeSecond(saved.second, saved.playing, rate, saved.at, Date.now(), limit)
+      : data.initialCursor;
+    const selectedId = saved?.selected && data.fleet[saved.selected] ? saved.selected : data.initialSelected;
 
-  // Load real SIM v2 Surgut bundle on mount and whenever datasetId changes
-  useEffect(() => {
-    if (datasetId === "local") return;
-    const cached = bundleCache.current[datasetId];
-    if (cached) {
-      applySimBundle(cached);
-      return;
-    }
+    setSimBundle(bundle);
+    setRun({ scenario: data.scenario, fleet: data.fleet, start: data.start, source });
+    if (bundle.settings) setDraft(bundle.settings);
+    setDatasetIdState(bundle.id === "import" ? "local" : bundle.id);
+
+    runKey.current = bundle.run_id;
+    clock.current.limit = limit;
+    clock.current.rate = rate;
+    setRateState(rate);
+    setSelected(selectedId);
+    setTransport({ seconds, playing: source === "simulation" && (saved?.playing ?? true) });
+    const focusTime = source === "simulation" ? Math.max(0, seconds - PRESENTATION_BUFFER_S) : seconds;
+    const trip = activeSimTrips(bundle, focusTime).get(selectedId);
+    setFocus({ position: tripPosition(trip, focusTime) ?? bundle.center });
+    setEventId("");
+    setQaResult(null);
+  }, [setSelected, setTransport]);
+
+  const requestRun = useCallback(async (
+    input: object | null,
+    saved: Snapshot | null = null,
+  ) => {
+    runningRequest.current?.abort();
     const controller = new AbortController();
+    runningRequest.current = controller;
     setSimLoading(true);
     setSimError("");
-    fetch(`/sim-data/${datasetId}.json`, { signal: controller.signal })
-      .then((res) => {
-        if (!res.ok) throw new Error(`Не удалось загрузить ${datasetId} (HTTP ${res.status})`);
-        return res.json() as Promise<SimBundle>;
-      })
-      .then((bundle) => {
-        if (controller.signal.aborted) return;
-        bundleCache.current[datasetId] = bundle;
-        applySimBundle(bundle);
-      })
-      .catch((error: unknown) => {
-        if (controller.signal.aborted) return;
-        setSimLoading(false);
-        setSimError(
-          error instanceof Error
-            ? error.message
-            : "Ошибка загрузки данных симуляции.",
-        );
-      });
-    return () => controller.abort();
-  }, [datasetId, applySimBundle]);
-
-  const setDatasetId = useCallback((id: SimDatasetId) => {
-    setDatasetIdState(id);
-    if (id === "local") {
-      setSimBundle(null);
-      setSimLoading(false);
-      setSimError("");
-      const generated = generateRun(demo);
-      setRun({ scenario: demo, ...generated, source: "demo" });
-      setSelected("V01");
-      setTransport({ seconds: 0, playing: false });
-      const point = lastPoint(generated.fleet.V01, demoCursor);
-      setFocus(point ? { position: coordinate(point) } : null);
-    }
-  }, []);
-
-  const duration =
-    run.end === undefined
-      ? durationFor(run.scenario.schedule)
-      : Math.max(1, Math.ceil((run.end - run.start!) / 1000));
-  const cursor =
-    run.source === "demo"
-      ? demoCursor
-      : run.source === "import"
-        ? duration
-        : transport.seconds;
-  const fleetIds = useMemo(() => Object.keys(run.fleet), [run.fleet]);
-  const selectedRows = run.fleet[selected];
-  const reportVehicleId = selectedRows ? selected : fleetIds[0];
-  const reportRows = selectedRows ?? run.fleet[fleetIds[0]];
-  const reportCursor = run.source === "simulation" ? cursor : Infinity;
-
-  const simBusById = useMemo(() => {
-    const map = new Map<string, SimBusTrip>();
-    if (simBundle) {
-      for (const bus of simBundle.buses) map.set(bus.vehicle_id, bus);
-    }
-    return map;
-  }, [simBundle]);
-
-  const selectedSimBus = reportVehicleId
-    ? simBusById.get(reportVehicleId) ?? null
-    : null;
-
-  const report = useMemo<Report>(() => {
-    if (simBundle && selectedSimBus) {
-      return simBusToReport(selectedSimBus, reportCursor);
-    }
-    return analyze(
-      observedEvent(reportRows ?? [], reportCursor),
-      run.scenario,
-      run.start,
-    );
-  }, [simBundle, selectedSimBus, reportRows, run.scenario, run.start, reportCursor]);
-
-  const status = useMemo(() => {
-    if (simBundle && selected) {
-      const bus = simBusById.get(selected);
-      if (bus) {
-        const routeGeom =
-          simBundle.routes.find((r) => r.route_id === bus.route_id) ??
-          simBundle.routes[0];
-        return computeSimBusStatus(
-          bus,
-          selectedRows ?? [],
-          cursor,
-          report,
-          routeGeom?.coordinates ?? [],
-          run.scenario.threshold,
-        );
+    try {
+      let result: SimRun;
+      if (saved) {
+        try {
+          result = await getJson<SimRun>(`/api/sim/run?key=${saved.key}`, { signal: controller.signal });
+        } catch (error) {
+          if (controller.signal.aborted) throw error;
+          saved = null;
+          result = await getJson<SimRun>("/api/sim/run", {
+            method: "POST", body: JSON.stringify({ preset: "surgut-showcase" }), signal: controller.signal,
+          });
+        }
+      } else {
+        result = await getJson<SimRun>("/api/sim/run", {
+          method: "POST", body: JSON.stringify(input), signal: controller.signal,
+        });
       }
+      if (controller.signal.aborted) return false;
+      applySimBundle(hydrateRun(result), saved);
+      return true;
+    } catch (error) {
+      if (!controller.signal.aborted) setSimError(error instanceof Error ? error.message : "Расчёт не выполнен.");
+      return false;
+    } finally {
+      if (runningRequest.current === controller && !controller.signal.aborted) setSimLoading(false);
     }
-    return busStatus(selectedRows ?? [], cursor, report, run.scenario);
-  }, [simBundle, simBusById, selected, selectedRows, cursor, report, run.scenario]);
+  }, [applySimBundle]);
 
-  const activeRate = simBundle ? playbackRate : draft.rate;
-
-  // Таймер один на все страницы. Прогон продолжается при переходе в мониторинг.
   useEffect(() => {
-    if (!transport.playing || run.source !== "simulation") return;
-    let last = performance.now();
-    const timer = window.setInterval(() => {
-      const now = performance.now(),
-        elapsed = (now - last) / 1000;
-      last = now;
-      setTransport((previous) => {
-        if (!previous.playing) return previous;
-        const seconds = Math.min(
-          duration,
-          previous.seconds + elapsed * activeRate,
-        );
-        return { seconds, playing: seconds < duration };
-      });
-    }, 100);
-    return () => window.clearInterval(timer);
-  }, [transport.playing, activeRate, duration, run.source]);
-
-  const start = useCallback(() => {
-    const scenario = {
-      ...draft,
-      events: draft.events.map((event) => ({ ...event })),
+    void requestRun({ preset: "surgut-showcase" }, readSnapshot());
+    window.addEventListener("pagehide", saveSnapshot);
+    return () => {
+      runningRequest.current?.abort();
+      window.removeEventListener("pagehide", saveSnapshot);
     };
-    setDatasetIdState("local");
-    setSimBundle(null);
-    setSimLoading(false);
-    setSimError("");
-    setRun({ scenario, ...generateRun(scenario), source: "simulation" });
-    setSelected("V01");
-    setTransport({ seconds: 0, playing: true });
-    setFocus({ position: getRoute(scenario.route).shape[0] });
-  }, [draft]);
+  }, [requestRun, saveSnapshot]);
 
-  function importRun(
-    data: { fleet: Fleet; start: number; end: number },
-    route: string,
-  ) {
-    setDatasetIdState("local");
-    setSimBundle(null);
-    setSimLoading(false);
-    setSimError("");
-    setRun({
-      ...data,
-      scenario: { ...draft, route, events: [] },
-      source: "import",
-    });
-    const id = Object.keys(data.fleet)[0];
-    setSelected(id);
-    const first = data.fleet[id][0];
-    setFocus({ position: [first.longitude, first.latitude] });
-    setTransport({ seconds: 0, playing: false });
-    setOverlay(null);
+  const qaKey = showQaTruth && simBundle && simBundle.id !== "import" ? simBundle.run_id : null;
+  useEffect(() => {
+    if (!qaKey) return;
+    const controller = new AbortController();
+    setQaError("");
+    getJson<SimTruth>(`/api/sim/qa?key=${qaKey}`, { signal: controller.signal })
+      .then((value) => { if (!controller.signal.aborted) setQaResult(value); })
+      .catch((error) => { if (!controller.signal.aborted) setQaError(error.message); });
+    return () => controller.abort();
+  }, [qaKey]);
+
+  const duration = simBundle?.meta.duration_s ?? 0;
+  const cursor = transport.seconds;
+  const fleetIds = useMemo(() => Object.keys(run.fleet), [run.fleet]);
+  const wholeSecond = Math.floor(cursor);
+  const fleetTrips = useMemo(() => simBundle ? activeSimTrips(simBundle, wholeSecond) : new Map<string, SimBusTrip>(), [simBundle, wholeSecond]);
+  const vehicleTrips = useMemo(() => simBundle?.buses.filter((trip) => trip.vehicle_id === selected) ?? [], [simBundle, selected]);
+  const selectedSimBus = vehicleTrips.find((trip) => trip.trip_id === chosenTripId) ?? fleetTrips.get(selected || fleetIds[0]);
+  const selectedRows = selectedSimBus ? simTripRows(selectedSimBus) : undefined;
+  const selectedRoute = simBundle?.routes.find((route) => route.route_id === selectedSimBus?.route_id);
+  const truth = useMemo(() => qaKey && qaResult?.run_id === qaKey
+    ? truthRows(qaResult, selectedSimBus, run.start!) : undefined, [qaKey, qaResult, selectedSimBus, run.start]);
+
+  const reportCursor = run.source === "import" || chosenTripId ? Infinity : cursor;
+  const qaEvents = qaKey && qaResult?.run_id === qaKey
+    ? qaResult.ground_truth.find((trip) => trip.trip_id === selectedSimBus?.trip_id)?.executed_events
+    : undefined;
+  const report = useMemo(() => selectedSimBus
+    ? simBusToReport(selectedSimBus, reportCursor) : emptyReport, [selectedSimBus, reportCursor]);
+  const status = useMemo(() => computeSimBusStatus(
+    selectedSimBus, selectedRows ?? [], cursor, report, selectedRoute?.coordinates ?? [], run.scenario.threshold,
+  ), [selectedSimBus, selectedRows, cursor, report, selectedRoute, run.scenario.threshold]);
+
+  const start = useCallback(() => requestRun({ settings: draft }), [draft, requestRun]);
+  const setDatasetId = useCallback((id: SimDatasetId) => {
+    if (id !== "local") void requestRun({ preset: id });
+  }, [requestRun]);
+
+  async function importRun(data: { fleet: Fleet }, route: string) {
+    const points = Object.values(data.fleet).flat().map(({ vehicle_id, timestamp, latitude, longitude, speed_kmh, course }) => ({
+      vehicle_id, timestamp, latitude, longitude, speed_kmh, course,
+    }));
+    const ok = await requestRun({ import: { points, route } });
+    if (ok) setOverlay(null);
+    return ok;
   }
 
   return {
@@ -460,6 +466,18 @@ function useSessionState() {
     fleetIds,
     transport,
     setTransport,
+    togglePlayback,
+    getReplaySecond,
+    selectedSimBus,
+    selectedRoute,
+    selectedRows,
+    vehicleTrips,
+    fleetTrips,
+    chosenTripId,
+    setChosenTripId,
+    truth,
+    qaEvents,
+    qaError,
     start,
     importRun,
     datasetId,
@@ -479,7 +497,10 @@ function useSessionState() {
     fps,
     setFps,
     defaultBusModelId,
-    setDefaultBusModelId,
+    setDefaultBusModelId: (id: string) => {
+      setDefaultBusModelId(id);
+      setBusModelOverrides({});
+    },
     busModelOverrides,
     setBusModelForVehicle,
     customBusModels,

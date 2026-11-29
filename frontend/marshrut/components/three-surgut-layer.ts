@@ -18,7 +18,6 @@ import { BusHudAtlas, type BusHudItem, type BusHudTone } from "./hud-atlas";
 import { buildRealisticBuildings } from "./building-geometry";
 import {
   buildRoadInfrastructure,
-  smoothPolyline,
 } from "./road-infrastructure";
 import { buildCityGreenery } from "./city-greenery";
 
@@ -37,6 +36,8 @@ export type RenderBusState = {
   speedKmh: number;
   tone: BusHudTone;
   selected: boolean;
+  braking: boolean;
+  indicator: -1 | 0 | 1;
 };
 
 export type CorridorPayload = {
@@ -69,9 +70,9 @@ type AtmosphereLighting = {
 
 const LIGHTING: Record<AtmospherePreset, AtmosphereLighting> = {
   day: {
-    sunColor: 0xfff6e8,
-    sunIntensity: 2.35,
-    sunDir: new THREE.Vector3(0.46, 0.76, 0.45).normalize(),
+    sunColor: 0xfff7eb,
+    sunIntensity: 2.55,
+    sunDir: new THREE.Vector3(0.55, 0.68, 0.45).normalize(),
     hemiSky: 0xd8ecff,
     hemiGround: 0x8f9988,
     hemiIntensity: 1.08,
@@ -110,9 +111,9 @@ const LIGHTING: Record<AtmospherePreset, AtmosphereLighting> = {
 };
 
 function statusHexForTone(tone: BusHudTone): number {
-  if (tone === "deviation") return 0xdc2626;
-  if (tone === "late" || tone === "jam" || tone === "gap") return 0xea580c;
-  return 0x2563eb;
+  if (tone === "deviation") return 0xb63b36;
+  if (tone === "late" || tone === "jam" || tone === "gap") return 0xc7662d;
+  return 0x407bab;
 }
 
 // ============================================================================
@@ -124,34 +125,6 @@ const SIMPLE_UV_VERTEX = /* glsl */ `
   void main() {
     vUv = uv;
     gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
-  }
-`;
-
-/**
- * Subtle grounded selection ring beneath the selected bus.
- * Crisp thin solid rounded capsule outline matching bus status color — zero pulsing radar halo.
- */
-const SELECTION_RING_FRAGMENT = /* glsl */ `
-  uniform vec3 uColor;
-  varying vec2 vUv;
-
-  float sdRoundedBox(vec2 p, vec2 b, float r) {
-    vec2 q = abs(p) - b + r;
-    return min(max(q.x, q.y), 0.0) + length(max(q, 0.0)) - r;
-  }
-
-  void main() {
-    // Aspect matches 15.2m x 5.8m plane around a 12m x 2.55m bus
-    vec2 p = (vUv - 0.5) * vec2(15.2, 5.8);
-    float d = sdRoundedBox(p, vec2(6.9, 2.25), 1.65);
-
-    // Subtle soft ground shadow/tint inside ring + crisp 0.26m border stroke
-    float fill = smoothstep(0.05, -0.35, d) * 0.14;
-    float stroke = 1.0 - smoothstep(0.11, 0.24, abs(d));
-    float alpha = clamp(fill + stroke * 0.86, 0.0, 0.9);
-    if (alpha < 0.01) discard;
-
-    gl_FragColor = vec4(uColor, alpha);
   }
 `;
 
@@ -179,6 +152,7 @@ const CORRIDOR_FRAGMENT = /* glsl */ `
     if (alpha < 0.01) discard;
 
     gl_FragColor = vec4(uColor, alpha);
+    #include <colorspace_fragment>
   }
 `;
 
@@ -188,7 +162,6 @@ const CORRIDOR_FRAGMENT = /* glsl */ `
  * gently advancing ahead of the selected bus — matte & crisp, zero neon bloom.
  */
 const FORWARD_RIBBON_FRAGMENT = /* glsl */ `
-  uniform float uTime;
   uniform vec3 uColor;
   uniform float uTotalLength;
   varying vec2 vUv;
@@ -209,16 +182,17 @@ const FORWARD_RIBBON_FRAGMENT = /* glsl */ `
     // Clean painted forward directional chevrons advancing gently along the path
     float spacing = 7.2;
     float chevronShift = across * 1.45;
-    float phase = fract((s - uTime * 5.8 + chevronShift) / spacing);
+    float phase = fract((s + chevronShift) / spacing);
     float band = smoothstep(0.08, 0.15, phase) * (1.0 - smoothstep(0.24, 0.31, phase));
     float chevronWidth = 1.0 - smoothstep(0.64, 0.76, across);
     float chevron = band * chevronWidth;
 
     vec3 carpetCol = mix(uColor, vec3(1.0), chevron * 0.62 + sideRail * 0.25);
-    float alpha = (bodyEdge * 0.34 + sideRail * 0.30 + chevron * 0.42) * longitudinal;
+    float alpha = (bodyEdge * 0.42 + sideRail * 0.17 + chevron * 0.30) * longitudinal;
     if (alpha < 0.01) discard;
 
     gl_FragColor = vec4(carpetCol, clamp(alpha, 0.0, 0.84));
+    #include <colorspace_fragment>
   }
 `;
 
@@ -345,7 +319,7 @@ function buildRibbonGeometry(
 type InstancedBusPart = {
   mesh: THREE.InstancedMesh;
   material: THREE.MeshStandardMaterial;
-  role: "headlamp" | "taillamp" | "display" | "other";
+  role: "headlamp" | "taillamp" | "brake" | "left" | "right" | "display" | "other";
 };
 
 type LoadedBusModel = {
@@ -381,7 +355,7 @@ function extractInstancedPartsFromRoot(
     const srcMat = Array.isArray(obj.material)
       ? obj.material[0]
       : obj.material;
-    const name = (srcMat?.name || obj.name || "").toLowerCase();
+    const name = [srcMat?.name, obj.name].filter(Boolean).join(" ").toLowerCase();
 
     let mat: THREE.MeshStandardMaterial;
     if (srcMat instanceof THREE.MeshStandardMaterial) {
@@ -400,11 +374,15 @@ function extractInstancedPartsFromRoot(
     }
 
     let role: InstancedBusPart["role"] = "other";
-    if (name.includes("headlamp") || name.includes("headlight")) {
+    if (name.includes("turn-left") || name.includes("indicator_left")) {
+      role = "left";
+    } else if (name.includes("turn-right") || name.includes("indicator_right")) {
+      role = "right";
+    } else if (name.includes("headlamp") || name.includes("headlight")) {
       role = "headlamp";
       mat.emissive = new THREE.Color(0xfff1c9);
       mat.emissiveIntensity = cfg.headlampEmissive;
-    } else if (name.includes("tail") || name.includes("brake")) {
+    } else if (name.includes("tail") || name.includes("brake") || name.includes("задн")) {
       role = "taillamp";
       mat.emissive = new THREE.Color(0xe62938);
       mat.emissiveIntensity = cfg.tailLampEmissive;
@@ -420,14 +398,40 @@ function extractInstancedPartsFromRoot(
     const im = new THREE.InstancedMesh(geom, mat, MAX_BUSES);
     im.count = 0;
     im.visible = false;
-    im.castShadow = true;
+    im.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    im.castShadow = false;
     im.receiveShadow = true;
     im.frustumCulled = false;
     im.renderOrder = 10;
     parts.push({ mesh: im, material: mat, role });
+    if (role === "taillamp") {
+      const brake = mat.clone();
+      brake.emissiveIntensity = cfg.tailLampEmissive + 2.4;
+      const lamp = new THREE.InstancedMesh(geom.clone(), brake, MAX_BUSES);
+      lamp.count = 0;
+      lamp.visible = false;
+      lamp.frustumCulled = false;
+      lamp.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+      parts.push({ mesh: lamp, material: brake, role: "brake" });
+    }
   });
 
   return parts;
+}
+
+function attachTurnSignals(root: THREE.Object3D) {
+  const material = new THREE.MeshStandardMaterial({ color: 0xf2b343, emissive: 0xe1751f, emissiveIntensity: 0.85, roughness: 0.65 });
+  for (const side of [-1, 1]) {
+    const group = new THREE.Group();
+    const name = side === 1 ? "turn-right" : "turn-left";
+    for (const x of [6.009, -6.009]) {
+      const mesh = new THREE.Mesh(new THREE.BoxGeometry(0.032, 0.13, 0.24), material);
+      mesh.name = name;
+      mesh.position.set(x, 0.85, side * 1.04);
+      group.add(mesh);
+    }
+    root.add(group);
+  }
 }
 
 export class ThreeSurgutLayer implements CustomLayerInterface {
@@ -452,6 +456,9 @@ export class ThreeSurgutLayer implements CustomLayerInterface {
   private readonly hemiLight: THREE.HemisphereLight;
   private readonly shadowPlane: THREE.Mesh;
   private readonly shadowMat: THREE.ShadowMaterial;
+  private readonly contactShadows: THREE.InstancedMesh;
+  private readonly shadowCenter = new THREE.Vector2(Infinity, Infinity);
+  private readonly haze = new THREE.Fog(0xd8e5e7, 230, 1700);
 
   // Integrated realistic Surgut 3D world modules
   private buildingsHandle: WorldHandle | null = null;
@@ -466,14 +473,9 @@ export class ThreeSurgutLayer implements CustomLayerInterface {
   // Multi-model swappable instanced bus fleet
   private readonly busGroup = new THREE.Group();
   private readonly modelRegistry = new Map<string, LoadedBusModel>();
-  private readonly modelCounts = new Map<string, number>();
   private defaultBusModelId = DEFAULT_PROCEDURAL_MODEL_ID;
   private busModelOverrides: Record<string, string> = {};
   private knownPresets = new Map<string, BusModelPreset>();
-
-  // Subtle grounded selection ring (zero neon halo)
-  private readonly selectionRingMesh: THREE.Mesh;
-  private readonly selectionRingMat: THREE.ShaderMaterial;
 
   // Clean matte route corridors
   private readonly corridorGroup = new THREE.Group();
@@ -536,6 +538,7 @@ export class ThreeSurgutLayer implements CustomLayerInterface {
     this.sunLight = new THREE.DirectionalLight(cfg.sunColor, cfg.sunIntensity);
     this.sunLight.castShadow = true;
     this.sunLight.shadow.mapSize.set(2048, 2048);
+    this.sunLight.shadow.radius = 2.1;
     this.sunLight.shadow.bias = -0.00042;
     this.sunLight.shadow.normalBias = 0.06;
     const frustum = 340;
@@ -563,6 +566,27 @@ export class ThreeSurgutLayer implements CustomLayerInterface {
     this.shadowPlane.frustumCulled = false;
     this.shadowPlane.renderOrder = 1;
     this.scene.add(this.shadowPlane);
+    this.scene.fog = this.haze;
+    const contact = new THREE.PlaneGeometry(13, 3.5);
+    contact.rotateX(-Math.PI / 2);
+    const contactMaterial = new THREE.ShaderMaterial({
+      vertexShader: SIMPLE_UV_VERTEX.replace("vec4(position, 1.0)", "instanceMatrix * vec4(position, 1.0)"),
+      fragmentShader: `
+        varying vec2 vUv;
+        void main() {
+          vec2 sides = min(vUv, 1.0-vUv);
+          float alpha = smoothstep(0.0, 0.25, sides.x) * smoothstep(0.0, 0.34, sides.y);
+          gl_FragColor = vec4(0.08, 0.09, 0.1, 0.34*alpha);
+        }
+      `,
+      transparent: true, depthWrite: false,
+    });
+    this.contactShadows = new THREE.InstancedMesh(contact, contactMaterial, MAX_BUSES);
+    this.contactShadows.count = 0;
+    this.contactShadows.frustumCulled = false;
+    this.contactShadows.renderOrder = 2;
+    this.contactShadows.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    this.scene.add(this.contactShadows);
 
     // Clean matte route corridors
     this.scene.add(this.corridorGroup);
@@ -603,7 +627,6 @@ export class ThreeSurgutLayer implements CustomLayerInterface {
       vertexShader: SIMPLE_UV_VERTEX,
       fragmentShader: FORWARD_RIBBON_FRAGMENT,
       uniforms: {
-        uTime: { value: 0 },
         uColor: { value: new THREE.Color(0x2563eb) },
         uTotalLength: { value: 45.0 },
       },
@@ -617,25 +640,6 @@ export class ThreeSurgutLayer implements CustomLayerInterface {
     this.forwardRibbonMesh.frustumCulled = false;
     this.forwardRibbonMesh.renderOrder = 8;
     this.scene.add(this.forwardRibbonMesh);
-
-    // Subtle grounded selection ring under selected bus (clean solid stroke, zero pulsing halo)
-    const ringGeom = new THREE.PlaneGeometry(15.2, 5.8);
-    ringGeom.rotateX(-Math.PI / 2);
-    this.selectionRingMat = new THREE.ShaderMaterial({
-      vertexShader: SIMPLE_UV_VERTEX,
-      fragmentShader: SELECTION_RING_FRAGMENT,
-      uniforms: {
-        uColor: { value: new THREE.Color(0x2563eb) },
-      },
-      transparent: true,
-      depthWrite: false,
-      blending: THREE.NormalBlending,
-    });
-    this.selectionRingMesh = new THREE.Mesh(ringGeom, this.selectionRingMat);
-    this.selectionRingMesh.visible = false;
-    this.selectionRingMesh.renderOrder = 9;
-    this.selectionRingMesh.frustumCulled = false;
-    this.scene.add(this.selectionRingMesh);
 
     // Synchronously build the detailed procedural LiAZ bus model so frame 0 renders immediately
     this.ensureModelLoaded(DEFAULT_PROCEDURAL_MODEL_ID);
@@ -659,7 +663,9 @@ export class ThreeSurgutLayer implements CustomLayerInterface {
     this.renderer.autoClear = false;
     this.renderer.setPixelRatio(1);
     this.renderer.shadowMap.enabled = true;
-    this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    this.renderer.shadowMap.type = THREE.PCFShadowMap;
+    this.renderer.shadowMap.autoUpdate = false;
+    this.renderer.shadowMap.needsUpdate = true;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = cfg.exposure;
 
@@ -694,9 +700,9 @@ export class ThreeSurgutLayer implements CustomLayerInterface {
 
     this.forwardRibbonMesh.geometry.dispose();
     this.forwardRibbonMat.dispose();
-    this.selectionRingMesh.geometry.dispose();
-    this.selectionRingMat.dispose();
     this.shadowPlane.geometry.dispose();
+    this.contactShadows.geometry.dispose();
+    (this.contactShadows.material as THREE.Material).dispose();
     this.shadowMat.dispose();
     this.hudAtlas.dispose();
     this.renderer?.dispose();
@@ -714,6 +720,8 @@ export class ThreeSurgutLayer implements CustomLayerInterface {
     this.hemiLight.groundColor.setHex(cfg.hemiGround);
     this.hemiLight.intensity = cfg.hemiIntensity;
     this.shadowMat.opacity = cfg.shadowOpacity;
+    this.haze.color.setHex(preset === "day" ? 0xd8e5e7 : preset === "dusk" ? 0x454c61 : 0x252f3d);
+    if (this.renderer) this.renderer.shadowMap.needsUpdate = true;
     if (this.renderer) {
       this.renderer.toneMappingExposure = cfg.exposure;
     }
@@ -726,8 +734,8 @@ export class ThreeSurgutLayer implements CustomLayerInterface {
       for (const part of model.parts) {
         if (part.role === "headlamp") {
           part.material.emissiveIntensity = cfg.headlampEmissive;
-        } else if (part.role === "taillamp") {
-          part.material.emissiveIntensity = cfg.tailLampEmissive;
+        } else if (part.role === "taillamp" || part.role === "brake") {
+          part.material.emissiveIntensity = cfg.tailLampEmissive + (part.role === "brake" ? 2.4 : 0);
         } else if (part.role === "display") {
           part.material.emissiveIntensity = cfg.displayEmissive;
         }
@@ -832,7 +840,7 @@ export class ThreeSurgutLayer implements CustomLayerInterface {
       pts[i] = p;
     }
 
-    const halfWidth = 1.72; // ~3.44m crisp lane carpet
+    const halfWidth = 1.25; // ~3.44m crisp lane carpet
     const y = 0.19;
     let dist = 0;
 
@@ -896,11 +904,6 @@ export class ThreeSurgutLayer implements CustomLayerInterface {
   setCorridors(corridors: CorridorPayload) {
     this.clearCorridors();
 
-    const smoothAll = (lines: Coordinate[][]) =>
-      lines
-        .filter((l) => l.length >= 2)
-        .map((l) => smoothPolyline(l, 2, 0.25));
-
     const specs: Array<{
       lines: Coordinate[][];
       color: number;
@@ -912,27 +915,27 @@ export class ThreeSurgutLayer implements CustomLayerInterface {
     }> = [
       {
         // Wide, clean, smoothly rounded planned route line (~5.5m wide, matte royal blue)
-        lines: smoothAll(corridors.planned),
-        color: 0x2563eb,
-        halfWidth: 2.75,
+        lines: corridors.planned,
+        color: 0x537b9e,
+        halfWidth: 2.3,
         y: 0.12,
-        opacity: this.atmosphere === "day" ? 0.38 : 0.36,
+        opacity: 0.38,
         dashed: 0,
         renderOrder: 3,
       },
       {
         // Subtle clean actual GPS trace
-        lines: smoothAll(corridors.actual),
-        color: 0x0e7490,
-        halfWidth: 1.4,
+        lines: corridors.actual,
+        color: 0x407887,
+        halfWidth: 0.8,
         y: 0.145,
-        opacity: 0.45,
-        dashed: 0,
+        opacity: 0.58,
+        dashed: 1,
         renderOrder: 4,
       },
       {
         // Subtle translucent warm amber/orange traffic jam corridor (RED reserved strictly for deviations!)
-        lines: smoothAll(corridors.jam),
+        lines: corridors.jam,
         color: 0xf59e0b,
         halfWidth: 2.8,
         y: 0.155,
@@ -942,9 +945,9 @@ export class ThreeSurgutLayer implements CustomLayerInterface {
       },
       {
         // Bold matte red off-route deviation track (#dc2626, ZERO neon!)
-        lines: smoothAll(corridors.deviations),
-        color: 0xdc2626,
-        halfWidth: 2.6,
+        lines: corridors.deviations,
+        color: 0xb63b36,
+        halfWidth: 1.65,
         y: 0.22,
         opacity: 0.92,
         dashed: 0,
@@ -952,7 +955,7 @@ export class ThreeSurgutLayer implements CustomLayerInterface {
       },
       {
         // Opt-in QA reference track (clean matte dashed green)
-        lines: smoothAll(corridors.qaTruth),
+        lines: corridors.qaTruth,
         color: 0x10b981,
         halfWidth: 1.35,
         y: 0.25,
@@ -1074,6 +1077,7 @@ export class ThreeSurgutLayer implements CustomLayerInterface {
     this.greeneryHandle = greenery;
     this.scene.add(greenery.group);
 
+    if (this.renderer) this.renderer.shadowMap.needsUpdate = true;
     this.map?.triggerRepaint();
   }
 
@@ -1125,6 +1129,7 @@ export class ThreeSurgutLayer implements CustomLayerInterface {
 
     if (url.startsWith("procedural:")) {
       const proceduralRoot = createDetailedProceduralBus();
+      attachTurnSignals(proceduralRoot);
       const parts = extractInstancedPartsFromRoot(
         proceduralRoot,
         this.atmosphere,
@@ -1154,7 +1159,8 @@ export class ThreeSurgutLayer implements CustomLayerInterface {
       (gltf) => {
         if (this.disposed || this.modelRegistry.get(modelId) !== entry) return;
         try {
-          const normalized = normalizeBusModelRoot(gltf.scene, 12.0);
+          const normalized = normalizeBusModelRoot(gltf.scene, 12.0, preset?.front);
+          if (modelId === "surgut-glb") attachTurnSignals(normalized);
           const parts = extractInstancedPartsFromRoot(
             normalized,
             this.atmosphere,
@@ -1202,6 +1208,7 @@ export class ThreeSurgutLayer implements CustomLayerInterface {
             obj.renderOrder = 9;
           }
         });
+        if (this.renderer) this.renderer.shadowMap.needsUpdate = true;
         this.shelterGroup = root;
         this.scene.add(root);
         this.map?.triggerRepaint();
@@ -1225,12 +1232,10 @@ export class ThreeSurgutLayer implements CustomLayerInterface {
 
   private syncBusInstances() {
     const count = Math.min(this.buses.length, MAX_BUSES);
-    let foundSelected = false;
     this.hudScratch.length = 0;
-
-    this.modelCounts.clear();
-    for (const id of this.modelRegistry.keys()) {
-      this.modelCounts.set(id, 0);
+    this.contactShadows.count = count;
+    for (const model of this.modelRegistry.values()) {
+      for (const part of model.parts) part.mesh.count = 0;
     }
 
     for (let i = 0; i < count; i++) {
@@ -1245,25 +1250,16 @@ export class ThreeSurgutLayer implements CustomLayerInterface {
 
       const modelId = this.resolveReadyModelId(bus.id);
       const model = this.modelRegistry.get(modelId);
-      if (model && model.parts.length > 0) {
-        const slot = this.modelCounts.get(modelId) ?? 0;
-        if (slot < MAX_BUSES) {
-          for (let p = 0; p < model.parts.length; p++) {
-            model.parts[p].mesh.setMatrixAt(slot, this.dummyObj.matrix);
-          }
-          this.modelCounts.set(modelId, slot + 1);
+      if (model) {
+        for (const part of model.parts) {
+          if ((part.role === "brake" && !bus.braking) || (part.role === "taillamp" && bus.braking) ||
+              (part.role === "left" && bus.indicator !== -1) || (part.role === "right" && bus.indicator !== 1)) continue;
+          part.mesh.setMatrixAt(part.mesh.count++, this.dummyObj.matrix);
         }
       }
-
-      if (bus.selected) {
-        foundSelected = true;
-        this.selectionRingMesh.visible = true;
-        this.selectionRingMesh.position.set(local.x, 0.165, local.z);
-        this.selectionRingMesh.rotation.set(0, rotY, 0);
-        this.selectionRingMat.uniforms.uColor.value.setHex(
-          statusHexForTone(bus.tone),
-        );
-      }
+      this.dummyObj.position.y = 0.075;
+      this.dummyObj.updateMatrix();
+      this.contactShadows.setMatrixAt(i, this.dummyObj.matrix);
 
       this.hudScratch.push({
         id: bus.id,
@@ -1277,30 +1273,21 @@ export class ThreeSurgutLayer implements CustomLayerInterface {
       });
     }
 
-    if (!foundSelected) {
-      this.selectionRingMesh.visible = false;
-    }
-
-    for (const [id, model] of this.modelRegistry.entries()) {
-      const used = this.modelCounts.get(id) ?? 0;
-      for (let p = 0; p < model.parts.length; p++) {
-        const im = model.parts[p].mesh;
-        im.count = used;
-        im.visible = used > 0;
-        if (used > 0) {
-          im.instanceMatrix.needsUpdate = true;
-        }
+    this.contactShadows.instanceMatrix.needsUpdate = count > 0;
+    for (const model of this.modelRegistry.values()) {
+      for (const part of model.parts) {
+        part.mesh.visible = part.mesh.count > 0;
+        if (part.mesh.visible) part.mesh.instanceMatrix.needsUpdate = true;
       }
     }
   }
 
-  get isGlbLoaded() {
-    for (const model of this.modelRegistry.values()) {
-      if (!model.url.startsWith("procedural:") && model.status === "ready") {
-        return true;
-      }
-    }
-    return false;
+  get visibleHudCount() {
+    return this.hudAtlas.visibleCount;
+  }
+
+  modelIdFor(vehicleId: string) {
+    return this.resolveReadyModelId(vehicleId);
   }
 
   private syncCameraFromMapLibre(options: CustomRenderMethodInput) {
@@ -1350,8 +1337,11 @@ export class ThreeSurgutLayer implements CustomLayerInterface {
     if (!this.map) return;
     const center = this.map.getCenter();
     const local = this.projection.lngLatToLocal(center.lng, center.lat);
-    const tx = Math.round(local.x / 2) * 2;
-    const tz = Math.round(local.z / 2) * 2;
+    const tx = Math.round(local.x / 42) * 42;
+    const tz = Math.round(local.z / 42) * 42;
+    if (this.shadowCenter.x === tx && this.shadowCenter.y === tz) return;
+    this.shadowCenter.set(tx, tz);
+    if (this.renderer) this.renderer.shadowMap.needsUpdate = true;
 
     const dir = LIGHTING[this.atmosphere].sunDir;
     this.sunLight.target.position.set(tx, 0, tz);
@@ -1364,14 +1354,12 @@ export class ThreeSurgutLayer implements CustomLayerInterface {
   render(gl: WebGL2RenderingContext, options: CustomRenderMethodInput) {
     if (!this.renderer || !this.map || this.disposed) return;
 
-    const nowSec = performance.now() * 0.001;
-    this.forwardRibbonMat.uniforms.uTime.value = nowSec;
-
     this.syncCameraFromMapLibre(options);
     this.syncSunShadowBox();
 
     this.hudAtlas.setCameraBasis(this.camRight, this.camUp, this.camEye);
-    this.hudAtlas.update(this.hudScratch, this.map.getZoom(), this.camEye);
+    this.hudAtlas.update(this.hudScratch, this.map.getZoom(), this.camEye, this.camera,
+      gl.drawingBufferWidth / (window.devicePixelRatio || 1), gl.drawingBufferHeight / (window.devicePixelRatio || 1));
 
     this.renderer.resetState();
     this.renderer.setViewport(

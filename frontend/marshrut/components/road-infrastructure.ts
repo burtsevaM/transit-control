@@ -15,8 +15,8 @@ type RoadTheme = {
 
 const ROAD_THEMES: Record<AtmospherePreset, RoadTheme> = {
   day: {
-    asphalt: 0x525a64,
-    curb: 0xcbd2d9,
+    asphalt: 0x585956,
+    curb: 0xbfbab0,
     marking: 0xf4f6f8,
     markingOpacity: 0.92,
     arrowColor: 0xf4f6f8,
@@ -51,7 +51,8 @@ const Y_ARROWS = 0.086;
 
 const AVENUE_HALF_WIDTH = 6.0; // 12.0 m wide avenues / route corridors
 const STREET_HALF_WIDTH = 4.25; // 8.5 m wide connecting streets
-const CURB_WIDTH = 0.6;
+const CURB_WIDTH = 0.4;
+const SIDEWALK_WIDTH = 2.6;
 
 /**
  * Chaikin corner-rounding algorithm preserving exact start and end coordinates.
@@ -614,6 +615,17 @@ function appendApronDisk(
  * white dashed lane markings, double solid centerlines, zebra crosswalks,
  * stop lines, and painted directional lane arrows in local ENU meters.
  */
+function enclosedInNeighborhood(
+  x: number, z: number, cartography: SimCartography,
+  toEnu: (lon: number, lat: number) => [number, number],
+) {
+  return cartography.detail_bounds?.some(([west, south, east, north]) => {
+    const [left, bottom] = toEnu(west, south);
+    const [right, top] = toEnu(east, north);
+    return x >= left && x <= right && z >= top && z <= bottom;
+  }) ?? false;
+}
+
 export function buildRoadInfrastructure(
   cartography: SimCartography,
   routeLines: Coordinate[][],
@@ -693,7 +705,7 @@ export function buildRoadInfrastructure(
     { aKey: string; bKey: string; hits: number; nearRoute: boolean }
   >();
 
-  for (const road of cartography.roads) {
+  for (const road of [...cartography.roads, ...(cartography.street_roads ?? [])]) {
     if (road.length < 2) continue;
     const enuPts: Pt2[] = road.map(([lon, lat]) => toEnu(lon, lat));
     for (let i = 0; i < enuPts.length - 1; i++) {
@@ -909,6 +921,12 @@ export function buildRoadInfrastructure(
   const curbNorm: number[] = [];
   const curbUv: number[] = [];
 
+  const sidewalkPos: number[] = [];
+  const sidewalkNorm: number[] = [];
+  const sidewalkUv: number[] = [];
+  const shelters: { x: number; z: number; yaw: number }[] = [];
+  const signals: { x: number; z: number; yaw: number }[] = [];
+  const lamps: { x: number; z: number; yaw: number }[] = [];
   const apronPos: number[] = [];
   const apronNorm: number[] = [];
   const apronUv: number[] = [];
@@ -1004,6 +1022,28 @@ export function buildRoadInfrastructure(
     );
   };
 
+  const groundCellSize = 24;
+  const roadCells = new Map<string, DeduplicatedSeg[]>();
+  for (const segment of segList) {
+    const radius = (segment.isAvenue ? AVENUE_HALF_WIDTH : STREET_HALF_WIDTH) + 1;
+    const left = Math.floor((Math.min(segment.a[0], segment.b[0]) - radius) / groundCellSize);
+    const right = Math.floor((Math.max(segment.a[0], segment.b[0]) + radius) / groundCellSize);
+    const front = Math.floor((Math.min(segment.a[1], segment.b[1]) - radius) / groundCellSize);
+    const back = Math.floor((Math.max(segment.a[1], segment.b[1]) + radius) / groundCellSize);
+    for (let x = left; x <= right; x++) for (let z = front; z <= back; z++) {
+      const cell = x + "," + z;
+      const local = roadCells.get(cell) ?? [];
+      local.push(segment);
+      roadCells.set(cell, local);
+    }
+  }
+  function onCarriageway(x: number, z: number) {
+    const cell = Math.floor(x / groundCellSize) + "," + Math.floor(z / groundCellSize);
+    return roadCells.get(cell)?.some(({ a, b, isAvenue }) =>
+      pointToSegDistSq(x, z, a[0], a[1], b[0], b[1]).distSq <
+        ((isAvenue ? AVENUE_HALF_WIDTH : STREET_HALF_WIDTH) + 0.45) ** 2);
+  }
+
   for (const chain of chains) {
     const halfW = chain.isAvenue ? AVENUE_HALF_WIDTH : STREET_HALF_WIDTH;
     // Trim slightly inside junction aprons so incident ribbons never fight each other
@@ -1054,6 +1094,31 @@ export function buildRoadInfrastructure(
       Y_CURB,
       CURB_UV_SCALE,
     );
+
+    if (chain.totalLen > 18) {
+      for (const side of [-1, 1]) {
+        const from = side * (halfW + CURB_WIDTH);
+        const to = side * (halfW + SIDEWALK_WIDTH);
+        const start = chain.startIsJunction ? halfW + 2.2 : trimStart;
+        const end = chain.totalLen - (chain.endIsJunction ? halfW + 2.2 : trimEnd);
+        if (end - start < 3) continue;
+        let freeFrom = start;
+        for (let at = start; at <= end + 3.2; at += 3.2) {
+          const along = Math.min(at, end);
+          const p = samplePolylineAt(chain.pts, chain.cumLen, along);
+          const inner = (from + 0.60 * side);
+          const blocked = onCarriageway(p.x - p.tz * inner, p.z + p.tx * inner);
+          if (blocked || along === end) {
+            const last = blocked ? Math.max(freeFrom, along - 3.2) : along;
+            if (last - freeFrom > 2) {
+              appendOffsetRibbon(sidewalkPos, sidewalkNorm, sidewalkUv, chain.pts, chain.cumLen,
+                freeFrom, last, Math.min(from, to), Math.max(from, to), 0.13, CURB_UV_SCALE);
+            }
+            freeFrom = along + 3.2;
+          }
+        }
+      }
+    }
 
     // 4c. Lane markings (keep clear of intersection approaches & crosswalk zones)
     const markStart = chain.startIsJunction ? Math.min(chain.totalLen * 0.45, 13.5) : 1.0;
@@ -1218,8 +1283,8 @@ export function buildRoadInfrastructure(
         const rz = atx;
         if (chain.isAvenue) {
           arrowTransforms.push({
-            x: ar.x + rx * 1.65,
-            z: ar.z + rz * 1.65,
+            x: ar.x + rx * 1.5,
+            z: ar.z + rz * 1.5,
             tx: atx,
             tz: atz,
           });
@@ -1256,8 +1321,8 @@ export function buildRoadInfrastructure(
         const rz = ar.tx;
         if (chain.isAvenue) {
           arrowTransforms.push({
-            x: ar.x + rx * 1.65,
-            z: ar.z + rz * 1.65,
+            x: ar.x + rx * 1.5,
+            z: ar.z + rz * 1.5,
             tx: ar.tx,
             tz: ar.tz,
           });
@@ -1329,56 +1394,79 @@ export function buildRoadInfrastructure(
     );
   }
 
-  // 6. Zebra pedestrian crosswalks near bus stops (when not already next to a junction crosswalk)
-  for (const stop of stops) {
-    const [sx, sz] = toEnu(stop[0], stop[1]);
-    let bestDistSq = 36 * 36;
-    let bestChain: RoadChain | null = null;
-    let bestDistAlong = 0;
-
+  function nearestStreet(position: Coordinate, maxMeters: number) {
+    const [x, z] = toEnu(...position);
+    let best = maxMeters * maxMeters;
+    let match: { chain: RoadChain; along: number; x: number; z: number } | undefined;
     for (const chain of chains) {
-      for (let i = 0; i < chain.pts.length - 1; i++) {
-        const a = chain.pts[i];
-        const b = chain.pts[i + 1];
-        const res = pointToSegDistSq(sx, sz, a[0], a[1], b[0], b[1]);
-        if (res.distSq < bestDistSq) {
-          bestDistSq = res.distSq;
-          bestChain = chain;
-          bestDistAlong =
-            chain.cumLen[i] +
-            res.t * (chain.cumLen[i + 1] - chain.cumLen[i]);
-        }
+      for (let i = 1; i < chain.pts.length; i++) {
+        const a = chain.pts[i - 1], b = chain.pts[i];
+        const candidate = pointToSegDistSq(x, z, a[0], a[1], b[0], b[1]);
+        if (candidate.distSq >= best) continue;
+        best = candidate.distSq;
+        const along = chain.cumLen[i - 1] + candidate.t * (chain.cumLen[i] - chain.cumLen[i - 1]);
+        match = { chain, along, x, z };
       }
     }
+    return match;
+  }
 
-    if (!bestChain) continue;
-    const halfW = bestChain.isAvenue ? AVENUE_HALF_WIDTH : STREET_HALF_WIDTH;
-    const targetDist = Math.max(
-      14,
-      Math.min(bestChain.totalLen - 14, bestDistAlong + 9.0),
-    );
-    if (bestChain.totalLen < 30) continue;
-    const sample = samplePolylineAt(
-      bestChain.pts,
-      bestChain.cumLen,
-      targetDist,
-    );
-    if (hasNearbyCrosswalk(sample.x, sample.z, 26)) continue;
+  for (const stop of stops) {
+    const match = nearestStreet(stop, 25);
+    if (!match || match.chain.totalLen < 26) continue;
+    const { chain, along, x, z } = match;
+    const halfW = chain.isAvenue ? AVENUE_HALF_WIDTH : STREET_HALF_WIDTH;
+    let stall = samplePolylineAt(chain.pts, chain.cumLen, along);
+    const side = (z - stall.z) * stall.tx - (x - stall.x) * stall.tz < 0 ? -1 : 1;
+    const shelterX = stall.x - side * stall.tz * (halfW + 2.2);
+    const shelterZ = stall.z + side * stall.tx * (halfW + 2.2);
+    const inBuilding = cartography.buildings.some((building) => {
+      const [lon, lat] = building.outline[0];
+      if (Math.abs(lon - stop[0]) > 0.001 || Math.abs(lat - stop[1]) > 0.0005) return false;
+      const xy = building.outline.map(([lng, lat]) => toEnu(lng, lat));
+      const xs = xy.map((point) => point[0]), zs = xy.map((point) => point[1]);
+      return shelterX > Math.min(...xs) - 3 && shelterX < Math.max(...xs) + 3 &&
+        shelterZ > Math.min(...zs) - 3 && shelterZ < Math.max(...zs) + 3;
+    });
+    if (!inBuilding && !shelters.some((point) => Math.hypot(point.x - shelterX, point.z - shelterZ) < 16)) {
+      shelters.push({ x: shelterX, z: shelterZ, yaw: Math.atan2(-stall.tz * side, stall.tx * side) });
+    }
+    for (let offset = -11; offset <= 11; offset += 3.6) {
+      stall = samplePolylineAt(chain.pts, chain.cumLen, Math.min(chain.totalLen, Math.max(0, along + offset)));
+      const bay = side * (halfW - 0.75);
+      appendOrientedRect(markPos, markNorm, markUv, stall.x - stall.tz * bay, stall.z + stall.tx * bay,
+        stall.tx, stall.tz, 1.2, 0.08, Y_MARKINGS);
+    }
+  }
 
-    addCrosswalk(sample.x, sample.z, sample.tx, sample.tz, halfW);
-    const stopLineSample = samplePolylineAt(
-      bestChain.pts,
-      bestChain.cumLen,
-      Math.max(2, targetDist - 3.2),
-    );
-    addStopLine(
-      stopLineSample.x,
-      stopLineSample.z,
-      stopLineSample.tx,
-      stopLineSample.tz,
-      halfW,
-      1,
-    );
+  for (const crossing of cartography.crossings ?? []) {
+    const item = nearestStreet(crossing, 5);
+    if (!item) continue;
+    const { chain, along } = item;
+    const p = samplePolylineAt(chain.pts, chain.cumLen, along);
+    if (hasNearbyCrosswalk(p.x, p.z, 10)) continue;
+    addCrosswalk(p.x, p.z, p.tx, p.tz, chain.isAvenue ? AVENUE_HALF_WIDTH : STREET_HALF_WIDTH);
+  }
+  for (const location of cartography.signals ?? []) {
+    const item = nearestStreet(location, 8);
+    if (!item) continue;
+    const { chain, along } = item;
+    const p = samplePolylineAt(chain.pts, chain.cumLen, along);
+    const curb = (chain.isAvenue ? AVENUE_HALF_WIDTH : STREET_HALF_WIDTH) + 1;
+    for (const side of [-1, 1]) {
+      const x = p.x - p.tz * curb * side;
+      const z = p.z + p.tx * curb * side;
+      if (signals.some((point) => Math.hypot(point.x - x, point.z - z) < 5)) continue;
+      signals.push({ x, z, yaw: Math.atan2(-p.tx * side, -p.tz * side) });
+    }
+  }
+  for (const chain of chains) {
+    if (!chain.isAvenue || chain.totalLen < 70) continue;
+    for (let along = 29; along < chain.totalLen - 26; along += 52) {
+      const p = samplePolylineAt(chain.pts, chain.cumLen, along);
+      if (!enclosedInNeighborhood(p.x, p.z, cartography, toEnu)) continue;
+      lamps.push({ x: p.x - p.tz * 8.1, z: p.z + p.tx * 8.1, yaw: Math.atan2(p.tx, p.tz) });
+    }
   }
 
   // 7. Create materials & meshes
@@ -1509,6 +1597,54 @@ export function buildRoadInfrastructure(
     "road-crosswalks",
   );
 
+  const sidewalkMat = curbMat.clone();
+  sidewalkMat.color.setHex(0xd0cbc0);
+  materials.push(sidewalkMat);
+  addStaticMesh(makeBufferGeometry(sidewalkPos, sidewalkNorm, sidewalkUv), sidewalkMat, 1, "road-sidewalks");
+
+  const metal = new THREE.MeshStandardMaterial({ color: 0x47595a, roughness: 0.67 });
+  const dark = new THREE.MeshStandardMaterial({ color: 0x333737, roughness: 0.75 });
+  const roof = new THREE.MeshStandardMaterial({ color: 0x839897, roughness: 0.76 });
+  const glass = new THREE.MeshStandardMaterial({ color: 0xb6c8c8, transparent: true, opacity: 0.58, depthWrite: false, roughness: 0.32 });
+  const seat = new THREE.MeshStandardMaterial({ color: 0x87715c, roughness: 0.85 });
+  materials.push(metal, dark, roof, glass, seat);
+
+  function furniture(
+    entries: typeof shelters, geometry: THREE.BufferGeometry, material: THREE.Material,
+    offset: [number, number, number],
+  ) {
+    geometries.push(geometry);
+    geometry.translate(...offset);
+    if (!entries.length) return;
+    const mesh = new THREE.InstancedMesh(geometry, material, entries.length);
+    const object = new THREE.Object3D();
+    for (let i = 0; i < entries.length; i++) {
+      const entry = entries[i];
+      object.position.set(entry.x, 0.1, entry.z);
+      object.rotation.y = entry.yaw;
+      object.updateMatrix();
+      mesh.setMatrixAt(i, object.matrix);
+    }
+    mesh.castShadow = !material.transparent;
+    mesh.receiveShadow = true;
+    mesh.instanceMatrix.needsUpdate = true;
+    group.add(mesh);
+  }
+  furniture(shelters, new THREE.BoxGeometry(5.1, 0.16, 1.65), roof, [0, 2.48, 0]);
+  furniture(shelters, new THREE.BoxGeometry(4.8, 1.75, 0.055), glass, [0, 1.36, -0.66]);
+  furniture(shelters, new THREE.BoxGeometry(3.2, 0.12, 0.45), seat, [0, 0.49, -0.38]);
+  for (const x of [-2.36, 2.36]) furniture(shelters, new THREE.BoxGeometry(0.10, 2.45, 0.1), metal, [x, 1.225, -0.63]);
+  furniture(signals, new THREE.CylinderGeometry(0.062, 0.087, 3.8, 10), metal, [0, 1.9, 0]);
+  furniture(signals, new THREE.BoxGeometry(0.31, 0.8, 0.27), dark, [0, 3.55, 0]);
+  for (const [i, color] of [0x952b28, 0x8c692d, 0x4d8e62].entries()) {
+    const lens = new THREE.MeshStandardMaterial({ color, roughness: 0.58 });
+    materials.push(lens);
+    furniture(signals, new THREE.SphereGeometry(0.087, 10, 6), lens, [0, 3.78 - 0.23 * i, 0.13]);
+  }
+  furniture(lamps, new THREE.CylinderGeometry(0.05, 0.092, 7.3, 10), metal, [0, 3.65, 0]);
+  furniture(lamps, new THREE.BoxGeometry(0.08, 0.1, 1.4), metal, [0, 7.22, -0.65]);
+  furniture(lamps, new THREE.BoxGeometry(0.34, 0.17, 0.66), roof, [0, 7.16, -1.33]);
+
   // 8. Instanced directional lane arrows
   if (arrowTransforms.length > 0) {
     // PlaneGeometry(width=1.45m, height=4.2m) rotated flat to XZ plane:
@@ -1548,6 +1684,7 @@ export function buildRoadInfrastructure(
     asphaltMat.color.setHex(t.asphalt);
     apronMat.color.setHex(t.asphalt);
     curbMat.color.setHex(t.curb);
+    sidewalkMat.color.setHex(preset === "day" ? 0xd0cbc0 : t.curb);
     markingMat.color.setHex(t.marking);
     markingMat.opacity = t.markingOpacity;
     crosswalkMat.color.setHex(t.marking);

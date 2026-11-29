@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { FileUp, X } from "lucide-react";
-import { parseTelemetry, routes, type Scenario } from "@/lib/telemetry";
+import { defaultScenario, parseTelemetry, routes, type Scenario, type ScenarioEvent } from "@/lib/telemetry";
 import { useSession } from "./session";
 
 export function Dialog({
@@ -37,8 +37,8 @@ export function Dialog({
 }
 
 export function ImportDialog() {
-  const { run, importRun, setOverlay } = useSession();
-  const [route, setRoute] = useState(run.scenario.route);
+  const { run, importRun, setOverlay, simError } = useSession();
+  const [route, setRoute] = useState(run.source === "import" ? run.scenario.route : "12");
   const [fileInfo, setFileInfo] = useState<ReturnType<
     typeof parseTelemetry
   > | null>(null);
@@ -73,7 +73,8 @@ export function ImportDialog() {
           onChange={(e) => void read(e.target.files?.[0])}
         />
       </label>
-      {busy && <p role="status">Читаем телеметрию…</p>}
+      {busy && <p role="status">Обрабатываем телеметрию…</p>}
+      {simError && <p className="error" role="alert">{simError}</p>}
       {error && (
         <p className="error" role="alert">
           {error}
@@ -88,6 +89,9 @@ export function ImportDialog() {
       <label className="dialog-field">
         Плановая трасса
         <select value={route} onChange={(e) => setRoute(e.target.value)}>
+          <option value="surgut-10-forward">№ 10 · Посёлок Финский → Университет</option>
+          <option value="surgut-10-return">№ 10 · Университет → Посёлок Финский</option>
+          <option value="surgut-demo-loop">№ 2 · Кольцо 32-го микрорайона</option>
           {routes.map((r) => (
             <option key={r.id} value={r.id}>
               {r.name}
@@ -98,8 +102,11 @@ export function ImportDialog() {
       <button
         className="primary full"
         disabled={!fileInfo || busy}
-        onClick={() => {
-          if (fileInfo) importRun(fileInfo, route);
+        onClick={async () => {
+          if (!fileInfo) return;
+          setBusy(true);
+          await importRun(fileInfo, route);
+          setBusy(false);
         }}
       >
         Открыть трек
@@ -114,16 +121,44 @@ function readLibrary(): Saved[] {
   try {
     const value: unknown = JSON.parse(localStorage.getItem(libraryKey) ?? "[]");
     return Array.isArray(value)
-      ? value.filter(
-          (item) =>
-            item &&
-            typeof item.name === "string" &&
-            Array.isArray(item.scenario?.events),
-        )
+      ? value.filter((item) => item && typeof item.name === "string" && Array.isArray(item.scenario?.events))
+        .map((item) => ({ ...item, scenario: adaptSavedScenario(item.scenario) }))
       : [];
   } catch {
     return [];
   }
+}
+function adaptSavedScenario(value: Scenario & { count?: number; schedule?: string }): Scenario {
+  if (value.motion_profile && value.telemetry_profile) return value;
+  const vehicles = Math.min(120, value.count ?? defaultScenario.vehicles);
+  const events = value.events.filter((event) => event.vehicle <= vehicles).flatMap<ScenarioEvent>((event) => {
+    const old = event as unknown as { kind: string; magnitude: number };
+    const m = old.magnitude;
+    const mapped: Record<string, Pick<ScenarioEvent, "kind" | "parameters">> = {
+      gps: { kind: "gps_loss", parameters: {} },
+      deviation: { kind: "route_deviation", parameters: { alternative: "museum", trip_number: 1 } },
+      shortcut: { kind: "shortcut", parameters: { alternative: "gazprom", trip_number: 1 } },
+      stop: { kind: "breakdown", parameters: {} },
+      late: { kind: "departure_offset", parameters: { trip_number: 1, seconds: m } },
+      early: { kind: "departure_offset", parameters: { trip_number: 1, seconds: -m } },
+      departure_offset: { kind: "departure_offset", parameters: { trip_number: 1, seconds: m } },
+      outlier: { kind: "gps_outlier", parameters: { east_m: m, north_m: 0 } },
+      gps_bias: { kind: "gps_bias", parameters: { east_m: m, north_m: 0 } },
+      gps_noise: { kind: "gps_noise", parameters: { sigma_m: m } },
+      gps_spoof: { kind: "gps_spoof", parameters: { position: [73.44 + m / 53400, 61.25] } },
+      traffic: { kind: "traffic", parameters: { speed_factor: 0.22 } },
+      delivery_delay: { kind: "delivery_delay", parameters: { seconds: m } },
+      delivery_repeat: { kind: "delivery_repeat", parameters: { seconds: m } },
+      delivery_loss: { kind: "delivery_loss", parameters: {} },
+      breakdown: { kind: "breakdown", parameters: {} },
+    };
+    const migrated = mapped[old.kind];
+    return migrated ? [{ id: event.id, vehicle: event.vehicle, second: event.second,
+      duration: event.duration, ...migrated }] : [];
+  });
+  return { ...defaultScenario, vehicles, trips: vehicles, route: "route-10", events,
+    seed: value.seed, threshold: value.threshold, start: value.start,
+    date: value.schedule === "weekend" ? "2026-11-28" : "2026-11-30" };
 }
 export function ScenarioLibrary() {
   const { draft, setDraft, setOverlay } = useSession();

@@ -10,103 +10,20 @@ import {
   type Coordinate,
   type PlaybackPoint,
   type ScenarioEvent,
-} from "@/lib/telemetry";
-import {
-  SIM_FLAG_DELAYED,
-  SIM_FLAG_DEVIATION,
-  SIM_FLAG_OUTLIER,
-  SIM_FLAG_REPEAT,
-} from "@/lib/sim-adapter";
-import type { SimBusTrip } from "@/lib/sim-types";
-import { smoothPolyline } from "./road-infrastructure";
+} from "../lib/telemetry.ts";
+import { currentDeparture, MAX_INTERP_GAP_S, sampleBracket, SIM_FLAG_OUTLIER, upperBound } from "../lib/sim-adapter.ts";
+import type { SimBusTrip } from "../lib/sim-types.ts";
 
-const EARTH_CIRCUMFERENCE_M = 40075016.686;
-const DEFAULT_FOV_DEG = 58;
 const METERS_PER_DEG_LAT = 111_195;
 const DEFAULT_ORIGIN: Coordinate = [73.4398, 61.2523];
-
-const MAX_INTERP_GAP_S = 15;
-const ACTIVE_TAIL_S = 45;
-const ROUTE_SNAP_THRESHOLD_M = 35;
-const ROUTE_BLEND_START_M = 20;
-export const RIGHT_HAND_LANE_OFFSET_M = 2.8;
+const EARTH_CIRCUMFERENCE_M = 40075016.686;
+const DEFAULT_FOV_DEG = 58;
+export const RIGHT_HAND_LANE_OFFSET_M = 4.35;
 export const MIN_BUS_HEADWAY_M = 17.5;
-const SAME_LANE_LATERAL_M = 3.2;
-const HARD_SEPARATION_LATERAL_M = 3.0;
-const HARD_SEPARATION_DIST_M = 13.5;
 
-export function blendPose(
-  a: PlaybackPoint,
-  b: PlaybackPoint,
-  fraction: number,
-): PlaybackPoint {
-  const angle = ((b.course - a.course + 540) % 360) - 180;
-  return {
-    ...b,
-    longitude: a.longitude + (b.longitude - a.longitude) * fraction,
-    latitude: a.latitude + (b.latitude - a.latitude) * fraction,
-    speed_kmh: a.speed_kmh + (b.speed_kmh - a.speed_kmh) * fraction,
-    course: (a.course + angle * fraction + 360) % 360,
-  };
-}
-
-export function sampleTruth(rows: PlaybackPoint[] | undefined, second: number) {
-  if (!rows?.length) return;
-  const before = lastPoint(rows, second);
-  const after = rows[Math.floor(second / 6) + 1];
-  if (!before || !after) return before;
-  return {
-    ...blendPose(
-      before,
-      after,
-      (second - before.second) / Math.max(0.001, after.second - before.second),
-    ),
-    second,
-    timestamp: new Date(
-      Date.parse(before.timestamp) + (second - before.second) * 1000,
-    ).toISOString(),
-  };
-}
-
-function offsetMeters(
-  origin: Coordinate,
-  bearingDeg: number,
-  distanceM: number,
-): Coordinate {
-  const rad = (bearingDeg * Math.PI) / 180;
-  const cosLat = Math.max(0.1, Math.cos((origin[1] * Math.PI) / 180));
-  return [
-    origin[0] + (Math.sin(rad) * distanceM) / (METERS_PER_DEG_LAT * cosLat),
-    origin[1] + (Math.cos(rad) * distanceM) / METERS_PER_DEG_LAT,
-  ];
-}
-
-export function applyRightHandLaneOffset(
-  lon: number,
-  lat: number,
-  headingDeg: number,
-  offsetM = RIGHT_HAND_LANE_OFFSET_M,
-): Coordinate {
-  if (Math.abs(offsetM) < 1e-4) return [lon, lat];
-  return offsetMeters([lon, lat], headingDeg + 90, offsetM);
-}
-
-function shortestAngleDiff(fromDeg: number, toDeg: number): number {
-  return ((toDeg - fromDeg + 540) % 360) - 180;
-}
-
-function clamp(v: number, lo: number, hi: number): number {
-  return v < lo ? lo : v > hi ? hi : v;
-}
-
-function smoothstep(edge0: number, edge1: number, x: number): number {
-  const t = clamp((x - edge0) / Math.max(1e-6, edge1 - edge0), 0, 1);
-  return t * t * (3 - 2 * t);
-}
-
-// ============================================================================
-// Rounded Route Arc-Length Projection & Smooth Path-Constrained Bus Motion
-// ============================================================================
+type XZ = { x: number; z: number };
+type Curve = { points: XZ[]; derivatives: XZ[] };
+type Span = { curve: Curve; from: number; to: number };
 
 export type CompiledRoutePath = {
   originLon: number;
@@ -119,942 +36,391 @@ export type CompiledRoutePath = {
   segDx: Float64Array;
   segDz: Float64Array;
   segLen: Float64Array;
+  spans: (Span | null)[];
   totalLength: number;
 };
 
-function lngLatToLocalXZ(
-  lon: number,
-  lat: number,
-  originLon: number,
-  originLat: number,
-  cosLat: number,
-): { x: number; z: number } {
-  return {
-    x: (lon - originLon) * METERS_PER_DEG_LAT * cosLat,
-    z: -(lat - originLat) * METERS_PER_DEG_LAT,
-  };
+function clamp(value: number, lo: number, hi: number) {
+  return Math.min(hi, Math.max(lo, value));
+}
+function shortestAngleDiff(from: number, to: number) {
+  return (((to - from + 180) % 360 + 360) % 360) - 180;
+}
+function heading(dx: number, dz: number) {
+  return ((Math.atan2(dx, -dz) * 180) / Math.PI + 360) % 360;
+}
+function toXZ(lon: number, lat: number, route: Pick<CompiledRoutePath, "originLon" | "originLat" | "cosLat">): XZ {
+  return { x: (lon - route.originLon) * METERS_PER_DEG_LAT * route.cosLat,
+    z: (route.originLat - lat) * METERS_PER_DEG_LAT };
+}
+function toLngLat(point: XZ, route: Pick<CompiledRoutePath, "originLon" | "originLat" | "cosLat">): Coordinate {
+  return [route.originLon + point.x / (METERS_PER_DEG_LAT * route.cosLat),
+    route.originLat - point.z / METERS_PER_DEG_LAT];
+}
+function mixXZ(a: XZ, b: XZ, t: number): XZ {
+  return { x: a.x + (b.x - a.x) * t, z: a.z + (b.z - a.z) * t };
+}
+function bezier(points: XZ[], t: number): XZ {
+  const u = 1 - t;
+  const coefficients = points.length === 6
+    ? [u ** 5, 5 * t * u ** 4, 10 * t ** 2 * u ** 3, 10 * t ** 3 * u ** 2, 5 * t ** 4 * u, t ** 5]
+    : [u ** 4, 4 * t * u ** 3, 6 * t ** 2 * u ** 2, 4 * t ** 3 * u, t ** 4];
+  let x = 0, z = 0;
+  for (let i = 0; i < points.length; i++) {
+    x += coefficients[i] * points[i].x;
+    z += coefficients[i] * points[i].z;
+  }
+  return { x, z };
 }
 
-function localXZToLngLat(
-  x: number,
-  z: number,
-  originLon: number,
-  originLat: number,
-  cosLat: number,
-): Coordinate {
-  return [
-    originLon + x / (METERS_PER_DEG_LAT * cosLat),
-    originLat - z / METERS_PER_DEG_LAT,
-  ];
-}
+export function compileRoutePath(rawCoords: Coordinate[], origin: Coordinate = DEFAULT_ORIGIN): CompiledRoutePath | null {
+  const frame = { originLon: origin[0], originLat: origin[1], cosLat: Math.cos(origin[1] * Math.PI / 180) };
+  const points: XZ[] = [];
+  for (const coord of rawCoords) {
+    const p = toXZ(...coord, frame);
+    const last = points.at(-1);
+    if (!last || Math.hypot(p.x - last.x, p.z - last.z) > 0.75) points.push(p);
+  }
+  if (points.length < 2) return null;
+  const vertices = [points[0]];
+  const spans: (Span | null)[] = [];
 
-export function compileRoutePath(
-  rawCoords: Coordinate[],
-  origin: Coordinate = DEFAULT_ORIGIN,
-): CompiledRoutePath | null {
-  if (rawCoords.length < 2) return null;
-  const rounded = smoothPolyline(rawCoords, 2, 0.25);
-  if (rounded.length < 2) return null;
-
-  const originLon = origin[0];
-  const originLat = origin[1];
-  const cosLat = Math.max(0.1, Math.cos((originLat * Math.PI) / 180));
-
-  // Filter near-duplicate consecutive vertices to keep tangents well-conditioned
-  const coords: Coordinate[] = [rounded[0]];
-  const xs: number[] = [];
-  const zs: number[] = [];
-  const p0 = lngLatToLocalXZ(
-    rounded[0][0],
-    rounded[0][1],
-    originLon,
-    originLat,
-    cosLat,
-  );
-  xs.push(p0.x);
-  zs.push(p0.z);
-
-  for (let i = 1; i < rounded.length; i++) {
-    const p = lngLatToLocalXZ(
-      rounded[i][0],
-      rounded[i][1],
-      originLon,
-      originLat,
-      cosLat,
-    );
-    const prevX = xs[xs.length - 1];
-    const prevZ = zs[zs.length - 1];
-    if (Math.hypot(p.x - prevX, p.z - prevZ) >= 0.35 || i === rounded.length - 1) {
-      coords.push(rounded[i]);
-      xs.push(p.x);
-      zs.push(p.z);
-    }
+  function append(point: XZ, span: Span | null = null) {
+    const from = vertices.at(-1)!;
+    if (Math.hypot(point.x - from.x, point.z - from.z) < 0.01) return;
+    vertices.push(point);
+    spans.push(span);
   }
 
-  const n = coords.length;
-  if (n < 2) return null;
+  for (let i = 1; i < points.length - 1; i++) {
+    const a = points[i - 1], b = points[i], c = points[i + 1];
+    const before = Math.hypot(b.x - a.x, b.z - a.z);
+    const after = Math.hypot(c.x - b.x, c.z - b.z);
+    const dot = ((b.x - a.x) * (c.x - b.x) + (b.z - a.z) * (c.z - b.z)) / (before * after);
+    if (dot > 0.99995 || dot < -0.995) {
+      append(b);
+      continue;
+    }
+    // The first and last three control points are collinear with the road.
+    // Curvature therefore goes to zero at both joins.
+    const cut = Math.min(before * 0.42, after * 0.42, 12);
+    const entry = (f: number) => mixXZ(b, a, (cut * f) / before);
+    const exit = (f: number) => mixXZ(b, c, (cut * f) / after);
+    const control = [entry(1), entry(0.62), entry(0.26), exit(0.26), exit(0.62), exit(1)];
+    const curve = {
+      points: control,
+      derivatives: control.slice(1).map((p, j) => ({ x: p.x - control[j].x, z: p.z - control[j].z })),
+    };
+    append(control[0]);
+    const steps = Math.max(5, Math.ceil(cut * 2));
+    for (let j = 1; j <= steps; j++) {
+      append(bezier(control, j / steps), { curve, from: (j - 1) / steps, to: j / steps });
+    }
+  }
+  append(points.at(-1)!);
 
-  const x = Float64Array.from(xs);
-  const z = Float64Array.from(zs);
+  const n = vertices.length;
+  const x = Float64Array.from(vertices, (v) => v.x);
+  const z = Float64Array.from(vertices, (v) => v.z);
   const cumDist = new Float64Array(n);
   const segDx = new Float64Array(n - 1);
   const segDz = new Float64Array(n - 1);
   const segLen = new Float64Array(n - 1);
-
-  let total = 0;
-  cumDist[0] = 0;
   for (let i = 0; i < n - 1; i++) {
-    const dx = x[i + 1] - x[i];
-    const dz = z[i + 1] - z[i];
-    const len = Math.hypot(dx, dz);
-    segDx[i] = dx;
-    segDz[i] = dz;
-    segLen[i] = len;
-    total += len;
-    cumDist[i + 1] = total;
+    segDx[i] = x[i + 1] - x[i];
+    segDz[i] = z[i + 1] - z[i];
+    segLen[i] = Math.hypot(segDx[i], segDz[i]);
+    cumDist[i + 1] = cumDist[i] + segLen[i];
   }
+  return { ...frame, coords: vertices.map((p) => toLngLat(p, frame)), x, z, cumDist, segDx, segDz, segLen,
+    spans, totalLength: cumDist[n - 1] };
+}
 
-  if (total < 1) return null;
-
-  return {
-    originLon,
-    originLat,
-    cosLat,
-    coords,
-    x,
-    z,
-    cumDist,
-    segDx,
-    segDz,
-    segLen,
-    totalLength: total,
+function routeFrame(route: CompiledRoutePath, s: number) {
+  s = clamp(s, 0, route.totalLength);
+  const index = Math.min(upperBound(route.cumDist, s) - 1, route.segLen.length - 1);
+  const fraction = (s - route.cumDist[index]) / route.segLen[index];
+  const span = route.spans[index];
+  const u = span ? span.from + fraction * (span.to - span.from) : fraction;
+  const point = span ? bezier(span.curve.points, u) : {
+    x: route.x[index] + route.segDx[index] * fraction,
+    z: route.z[index] + route.segDz[index] * fraction,
   };
+  const tangent = span ? bezier(span.curve.derivatives, u) : { x: route.segDx[index], z: route.segDz[index] };
+  return { s, point, tangent, index };
 }
 
-function upperBoundF64(arr: Float64Array, target: number): number {
-  let lo = 0;
-  let hi = arr.length;
-  while (lo < hi) {
-    const mid = (lo + hi) >>> 1;
-    if (arr[mid] <= target) lo = mid + 1;
-    else hi = mid;
+export function sampleRouteAtArcLength(route: CompiledRoutePath, s: number, laneOffsetM = 0) {
+  const frame = routeFrame(route, s);
+  const left = Math.max(0, frame.s - 3.2);
+  const right = Math.min(route.totalLength, frame.s + 3.2);
+  let { x: dx, z: dz } = frame.tangent;
+  if (route.spans[frame.index] || left < route.cumDist[frame.index] || right > route.cumDist[frame.index + 1]) {
+    // A 6.4 m axle span keeps the body yaw smooth when the route enters a tight turn.
+    const back = routeFrame(route, left).point;
+    const ahead = routeFrame(route, right).point;
+    dx = ahead.x - back.x;
+    dz = ahead.z - back.z;
   }
-  return lo;
+  const length = Math.hypot(dx, dz) || 1;
+  const point = frame.point;
+  point.x -= (dz / length) * laneOffsetM;
+  point.z += (dx / length) * laneOffsetM;
+  const [lon, lat] = toLngLat(point, route);
+  return { lon, lat, x: point.x, z: point.z, headingDeg: heading(dx, dz), s: frame.s };
 }
 
-function sampleRawXZAtArcLength(
-  route: CompiledRoutePath,
-  s: number,
-): { x: number; z: number } {
-  const clamped = clamp(s, 0, route.totalLength);
-  const n = route.x.length;
-  if (clamped <= 0) return { x: route.x[0], z: route.z[0] };
-  if (clamped >= route.totalLength) {
-    return { x: route.x[n - 1], z: route.z[n - 1] };
-  }
-  const idx = clamp(upperBoundF64(route.cumDist, clamped) - 1, 0, n - 2);
-  const len = route.segLen[idx];
-  const frac = len > 1e-6 ? (clamped - route.cumDist[idx]) / len : 0;
-  return {
-    x: route.x[idx] + route.segDx[idx] * frac,
-    z: route.z[idx] + route.segDz[idx] * frac,
-  };
-}
-
-export function sampleRouteAtArcLength(
-  route: CompiledRoutePath,
-  s: number,
-  laneOffsetM = 0,
-): {
-  lon: number;
-  lat: number;
-  x: number;
-  z: number;
-  headingDeg: number;
-  s: number;
-} {
-  const clamped = clamp(s, 0, route.totalLength);
-  const center = sampleRawXZAtArcLength(route, clamped);
-
-  // Sample tangent across a 6m wheelbase window for realistic, silky corner turning
-  const sBack = Math.max(0, clamped - 3.2);
-  const sAhead = Math.min(route.totalLength, clamped + 3.2);
-  const pBack = sampleRawXZAtArcLength(route, sBack);
-  const pAhead = sampleRawXZAtArcLength(route, sAhead);
-
-  let dx = pAhead.x - pBack.x;
-  let dz = pAhead.z - pBack.z;
-  const dLen = Math.hypot(dx, dz);
-  if (dLen > 1e-5) {
-    dx /= dLen;
-    dz /= dLen;
-  } else {
-    dx = 0;
-    dz = -1;
-  }
-
-  // Heading in compass degrees: +X=East (90°), -Z=North (0°)
-  const headingDeg = ((Math.atan2(dx, -dz) * 180) / Math.PI + 360) % 360;
-
-  // Right-hand unit vector in (X=East, Z=South): perpendicular clockwise = (-dz, dx)
-  const rx = -dz;
-  const rz = dx;
-  const x = center.x + rx * laneOffsetM;
-  const z = center.z + rz * laneOffsetM;
-  const [lon, lat] = localXZToLngLat(
-    x,
-    z,
-    route.originLon,
-    route.originLat,
-    route.cosLat,
-  );
-
-  return { lon, lat, x, z, headingDeg, s: clamped };
-}
-
-export function projectOntoRoute(
-  route: CompiledRoutePath,
-  lon: number,
-  lat: number,
-  headingDeg: number,
-  hintS?: number | null,
-): {
-  s: number;
-  distanceM: number;
-  headingDeg: number;
-  lon: number;
-  lat: number;
-} {
-  const p = lngLatToLocalXZ(
-    lon,
-    lat,
-    route.originLon,
-    route.originLat,
-    route.cosLat,
-  );
-  const rad = (headingDeg * Math.PI) / 180;
-  const hdx = Math.sin(rad);
-  const hdz = -Math.cos(rad);
-
-  const segCount = route.segLen.length;
-  let bestScore = Infinity;
-  let bestDist = Infinity;
-  let bestS = 0;
-
-  for (let i = 0; i < segCount; i++) {
-    const len = route.segLen[i];
-    if (len < 1e-5) continue;
-    const dx = route.segDx[i];
-    const dz = route.segDz[i];
-    const ax = route.x[i];
-    const az = route.z[i];
-    const t = clamp(((p.x - ax) * dx + (p.z - az) * dz) / (len * len), 0, 1);
-    const projX = ax + dx * t;
-    const projZ = az + dz * t;
-    const dist = Math.hypot(p.x - projX, p.z - projZ);
-    const candS = route.cumDist[i] + t * len;
-
-    // Direction alignment penalty avoids snapping to opposite lane on out-and-back corridors
-    const dot = (dx * hdx + dz * hdz) / len;
-    const dirPenalty = dot < 0 ? 45 * (1 - dot) : (1 - dot) * 8;
-
-    // Continuity bonus keeps arc-length progression monotonic along looping/overlapping routes
-    let hintPenalty = 0;
-    if (hintS !== undefined && hintS !== null) {
-      const ds = candS - hintS;
-      if (ds < -25) {
-        hintPenalty = Math.min(120, Math.abs(ds) * 0.35);
-      } else if (ds > 260) {
-        hintPenalty = Math.min(120, (ds - 260) * 0.25);
-      }
-    }
-
-    const score = dist + dirPenalty + hintPenalty;
-    if (score < bestScore) {
-      bestScore = score;
-      bestDist = dist;
-      bestS = candS;
+export function projectOntoRoute(route: CompiledRoutePath, lon: number, lat: number, course: number | null, hint?: number) {
+  const p = toXZ(lon, lat, route);
+  const angle = (course ?? 0) * Math.PI / 180;
+  const vx = Math.sin(angle), vz = -Math.cos(angle);
+  let score = Infinity;
+  let distanceM = Infinity, s = 0;
+  for (let i = 0; i < route.segLen.length; i++) {
+    const dx = route.segDx[i], dz = route.segDz[i], length = route.segLen[i];
+    const ux = p.x - route.x[i], uz = p.z - route.z[i];
+    const t = clamp((ux * dx + uz * dz) / (length * length), 0, 1);
+    const x = ux - dx * t, z = uz - dz * t;
+    const d2 = x * x + z * z;
+    if (d2 > (score + 1) ** 2) continue;
+    const d = Math.sqrt(d2);
+    const candidate = route.cumDist[i] + t * length;
+    const directional = course === null ? 0 : 5 * (1 - (vx * dx + vz * dz) / length);
+    const jump = hint === undefined ? 0 : Math.max(0, hint - candidate - 25, candidate - hint - 220);
+    const total = d + directional + Math.min(jump * 0.28, 500);
+    if (total < score) {
+      score = total;
+      s = candidate;
+      distanceM = d;
     }
   }
-
-  const sampled = sampleRouteAtArcLength(route, bestS, 0);
-  return {
-    s: bestS,
-    distanceM: bestDist,
-    headingDeg: sampled.headingDeg,
-    lon: sampled.lon,
-    lat: sampled.lat,
-  };
+  return { s, distanceM, headingDeg: sampleRouteAtArcLength(route, s).headingDeg };
 }
 
-/**
- * Extracts the upcoming 45m lane-aligned curve ahead of a bus along its rounded route
- * for the Tesla-style 3rd-person forward path ribbon.
- */
-export function extractForwardPath(
-  route: CompiledRoutePath,
-  startS: number,
-  lengthM = 45,
-  stepM = 2.25,
-  laneOffsetM = RIGHT_HAND_LANE_OFFSET_M,
-): Coordinate[] {
-  const s0 = clamp(startS, 0, route.totalLength);
-  const s1 = clamp(s0 + lengthM, 0, route.totalLength);
-  const span = s1 - s0;
-  if (span < 2.5) return [];
-
-  const steps = Math.max(4, Math.ceil(span / Math.max(1.0, stepM)));
-  const out: Coordinate[] = new Array(steps + 1);
-  for (let i = 0; i <= steps; i++) {
-    const s = s0 + (span * i) / steps;
-    const pt = sampleRouteAtArcLength(route, s, laneOffsetM);
-    out[i] = [pt.lon, pt.lat];
-  }
-  return out;
+export function extractForwardPath(route: CompiledRoutePath, s: number, length = 45, step = 2.25, lane = RIGHT_HAND_LANE_OFFSET_M) {
+  const end = Math.min(s + length, route.totalLength);
+  if (end - s < 2) return [];
+  const count = Math.ceil((end - s) / step);
+  return Array.from({ length: count + 1 }, (_, i): Coordinate => {
+    const p = sampleRouteAtArcLength(route, s + (end - s) * i / count, lane);
+    return [p.lon, p.lat];
+  });
 }
 
-/**
- * Fallback forward path when a bus is genuinely deviating off its planned route:
- * projects upcoming observed detour points (or heading ray) up to `lengthM` ahead.
- */
-export function extractOffRouteForwardPath(
-  lon: number,
-  lat: number,
-  headingDeg: number,
-  lengthM = 45,
-  steps = 12,
-  startOffsetM = 5.5,
-): Coordinate[] {
-  const out: Coordinate[] = new Array(steps + 1);
-  for (let i = 0; i <= steps; i++) {
-    out[i] = offsetMeters(
-      [lon, lat],
-      headingDeg,
-      startOffsetM + (lengthM * i) / steps,
-    );
-  }
-  return out;
-}
-
-type BusChronoIndex = {
-  uMx: number[];
-  uRx: number[];
-  uOrigIdx: number[];
-  lastRx: number;
-};
-
-const busChronoCache = new WeakMap<SimBusTrip, BusChronoIndex>();
-
-function getBusChronoIndex(bus: SimBusTrip): BusChronoIndex {
-  const cached = busChronoCache.get(bus);
+const projected = new WeakMap<SimBusTrip, Map<CompiledRoutePath, ReturnType<typeof projectOntoRoute>[]>>();
+function projectedSamples(bus: SimBusTrip, route: CompiledRoutePath) {
+  let byRoute = projected.get(bus);
+  if (!byRoute) projected.set(bus, byRoute = new Map());
+  const cached = byRoute.get(route);
   if (cached) return cached;
-
-  const n = bus.rx.length;
-  const byMx = new Map<number, { mx: number; rx: number; origIdx: number }>();
-  let lastRx = n > 0 ? bus.rx[n - 1] : 0;
-
-  for (let i = 0; i < n; i++) {
-    const rx = bus.rx[i];
-    if (rx > lastRx) lastRx = rx;
-    if ((bus.flg[i] ?? 0) & SIM_FLAG_REPEAT) continue;
-    const mx = bus.mx[i];
-    const existing = byMx.get(mx);
-    if (!existing || rx < existing.rx) {
-      byMx.set(mx, { mx, rx, origIdx: i });
+  let last: ReturnType<typeof projectOntoRoute> | undefined;
+  let lastMeasured = -Infinity;
+  let lastReceived = -Infinity;
+  const order = bus.mx.map((_, i) => i).sort((a, b) => bus.mx[a] - bus.mx[b]);
+  const values: ReturnType<typeof projectOntoRoute>[] = [];
+  for (const i of order) {
+    const gap = bus.mx[i] - lastMeasured;
+    const previous = last && gap <= MAX_INTERP_GAP_S && lastReceived <= bus.rx[i] ? last : undefined;
+    const point = projectOntoRoute(route, bus.lon[i], bus.lat[i], bus.hdg[i], previous?.s);
+    if (previous && point.distanceM < 14 && point.s < previous.s && previous.s - point.s < 50) point.s = previous.s;
+    values[i] = point;
+    if (point.distanceM <= 14 && !(bus.flg[i] & SIM_FLAG_OUTLIER)) {
+      last = point;
+      lastMeasured = bus.mx[i];
+      lastReceived = bus.rx[i];
     }
   }
-
-  const entries = Array.from(byMx.values()).sort((a, b) => a.mx - b.mx);
-  const index: BusChronoIndex = {
-    uMx: entries.map((e) => e.mx),
-    uRx: entries.map((e) => e.rx),
-    uOrigIdx: entries.map((e) => e.origIdx),
-    lastRx,
-  };
-  busChronoCache.set(bus, index);
-  return index;
+  byRoute.set(route, values);
+  return values;
 }
 
-function upperBoundNum(arr: number[], target: number): number {
-  let lo = 0;
-  let hi = arr.length;
-  while (lo < hi) {
-    const mid = (lo + hi) >>> 1;
-    if (arr[mid] <= target) lo = mid + 1;
-    else hi = mid;
-  }
-  return lo;
+// Integrate a nonnegative speed curve with the measured endpoint speeds and exact observed distance.
+export function distanceAtTime(distance: number, seconds: number, v0: number, v1: number, elapsed: number) {
+  if (distance <= 0 || elapsed <= 0) return 0;
+  if (elapsed >= seconds) return distance;
+  const ramp = Math.min(seconds / 3, distance / Math.max(0.001, v0 + v1));
+  const cruise = (distance - (v0 + v1) * ramp / 2) / (seconds - ramp);
+  if (elapsed < ramp) return elapsed * (v0 + (cruise - v0) * elapsed / (2 * ramp));
+  const right = seconds - elapsed;
+  if (right < ramp) return distance - right * (v1 + (cruise - v1) * right / (2 * ramp));
+  return (v0 + cruise) * ramp / 2 + cruise * (elapsed - ramp);
 }
-
-export type BusMotionMemory = {
-  lastS: number | null;
-  smoothHeadingDeg: number;
-  holdBackM: number;
-  lastSimTime: number;
-};
-
-export type BusMotionCache = Map<string, BusMotionMemory>;
 
 export type SmoothBusPose = {
-  lon: number;
-  lat: number;
-  speedKmh: number;
-  headingDeg: number;
-  flags: number;
-  quality: "observed" | "estimated" | "unknown";
-  active: boolean;
-  onRoute: boolean;
-  routeS: number | null;
-  distanceToRouteM: number;
-  routePath: CompiledRoutePath | null;
+  lon: number; lat: number; speedKmh: number; headingDeg: number;
+  quality: "observed" | "estimated"; routeS: number | null;
+  routePath: CompiledRoutePath | null; laneOffset: number;
+  outside: boolean; braking: boolean;
 };
 
-/**
- * Path-constrained arc-length interpolation along rounded route polylines:
- * - Within 35m of planned route: projects A & B onto rounded curve arc-length s(t) so buses
- *   glide cleanly around curves with damped tangent heading (zero corner-cutting!).
- * - Beyond 35m (genuine detour / GPS outlier): follows actual telemetry faithfully!
- * - Applies Russian right-hand lane offset (+2.2m to the right of travel direction).
- */
+function offsetMeters(origin: Coordinate, bearing: number, meters: number): Coordinate {
+  const angle = bearing * Math.PI / 180;
+  return [origin[0] + meters * Math.sin(angle) / (Math.cos(origin[1] * Math.PI / 180) * METERS_PER_DEG_LAT),
+    origin[1] + meters * Math.cos(angle) / METERS_PER_DEG_LAT];
+}
+
 export function sampleSmoothSimBusPose(
-  bus: SimBusTrip,
-  second: number,
-  route: CompiledRoutePath | undefined,
-  dtSeconds: number,
-  cache: BusMotionCache,
-  laneOffsetM = RIGHT_HAND_LANE_OFFSET_M,
+  bus: SimBusTrip, second: number, availableAt: number, route?: CompiledRoutePath,
+  laneOffset = RIGHT_HAND_LANE_OFFSET_M, alternatives: CompiledRoutePath[] = [],
 ): SmoothBusPose | null {
-  if (!bus.rx.length) return null;
-  const index = getBusChronoIndex(bus);
-  const { uMx, uRx, uOrigIdx, lastRx } = index;
-  if (!uMx.length) return null;
-
-  let k = upperBoundNum(uMx, second) - 1;
-  while (k >= 0 && uRx[k] > second) {
-    k--;
+  const bracket = sampleBracket(bus, second, availableAt);
+  if (!bracket) return null;
+  const { left, right } = bracket;
+  if ((bus.flg[left] & SIM_FLAG_OUTLIER) || second - bus.mx[left] > MAX_INTERP_GAP_S || second > bus.end_s + 8 ||
+      (right === null && availableAt - bus.mx[left] > MAX_INTERP_GAP_S)) return null;
+  const a: Coordinate = [bus.lon[left], bus.lat[left]];
+  const b: Coordinate = right === null ? a : [bus.lon[right], bus.lat[right]];
+  const gap = right === null ? 0 : bus.mx[right] - bus.mx[left];
+  const distance = meters(a, b);
+  const elapsed = second - bus.mx[left];
+  if (elapsed > 0 && right !== null && ((bus.flg[right] & SIM_FLAG_OUTLIER) || distance > 44 * gap + 12)) return null;
+  function fit(path: CompiledRoutePath, tolerance: number) {
+    const values = projectedSamples(bus, path);
+    const first = values[left], last = right === null ? first : values[right];
+    return Math.max(first.distanceM, last.distanceM) <= tolerance && last.s >= first.s &&
+      last.s - first.s <= distance * 2.2 + 12 ? { path, first, last } : undefined;
   }
-  if (k < 0) return null;
+  const plan = route && fit(route, 14);
+  const detour = plan || alternatives.map((path) => fit(path, 11)).find(Boolean);
+  const p = detour?.first;
+  const q = detour?.last;
+  if (!plan && detour) laneOffset = 2.15;
+  const speedA = bus.spd[left];
+  const speedB = right === null ? speedA : bus.spd[right];
+  const course = bus.hdg[left] ?? p?.headingDeg ?? 0;
+  const nextCourse = right === null ? course : bus.hdg[right] ?? course;
+  const t = gap > 0 ? clamp(elapsed / gap, 0, 1) : 0;
+  const speedKmh = speedA + (speedB - speedA) * t;
+  const outside = Boolean(bus.outside[left]);
+  const braking = gap > 0 && (speedA - speedB) / gap >= 1.05;
 
-  const active = second <= lastRx + ACTIVE_TAIL_S;
-  if (!active) return null;
-
-  const a = uOrigIdx[k];
-  const mxA = bus.mx[a];
-  const rxA = bus.rx[a];
-  const flgA = bus.flg[a] ?? 0;
-  const hdgA = ((bus.hdg[a] % 360) + 360) % 360;
-
-  let mem = cache.get(bus.vehicle_id);
-  const scrubbed = !mem || Math.abs(second - mem.lastSimTime) > 3.5;
-  if (!mem) {
-    mem = {
-      lastS: null,
-      smoothHeadingDeg: hdgA,
-      holdBackM: 0,
-      lastSimTime: second,
-    };
-    cache.set(bus.vehicle_id, mem);
-  } else if (scrubbed) {
-    mem.lastS = null;
-    mem.holdBackM = 0;
+  if (p && q && detour) {
+    const s = p.s + distanceAtTime(q.s - p.s, gap, speedA / 3.6, speedB / 3.6, elapsed);
+    const pose = sampleRouteAtArcLength(detour.path, s, laneOffset);
+    return { ...pose, speedKmh, quality: p.distanceM > 0.1 || laneOffset !== 0 || elapsed > 0 ? "estimated" : "observed",
+      routeS: s, routePath: detour.path, laneOffset, outside, braking };
   }
+  const fraction = distance > 0 ? distanceAtTime(distance, gap, speedA / 3.6, speedB / 3.6, elapsed) / distance : t;
+  const headingDeg = (course + shortestAngleDiff(course, nextCourse) * fraction + 360) % 360;
+  const lon = a[0] + (b[0] - a[0]) * fraction;
+  const lat = a[1] + (b[1] - a[1]) * fraction;
+  return { lon, lat, headingDeg, speedKmh, routeS: null, routePath: null, laneOffset: 0, outside, braking,
+    quality: elapsed > 0 && right !== null ? "estimated" : "observed" };
+}
 
-  let rawLon = bus.lon[a];
-  let rawLat = bus.lat[a];
-  let speedKmh = bus.spd[a];
-  let rawHeadingDeg = hdgA;
-  let flags = flgA;
-  let quality: "observed" | "estimated" | "unknown" =
-    second - mxA > MAX_INTERP_GAP_S ? "unknown" : "observed";
-
-  let hasNext = false;
-  let bIdx = -1;
-  let frac = 0;
-  let dtGap = 0;
-
-  if ((flgA & SIM_FLAG_OUTLIER) === 0 && k + 1 < uMx.length) {
-    const b = uOrigIdx[k + 1];
-    const mxB = bus.mx[b];
-    const rxB = bus.rx[b];
-    const flgB = bus.flg[b] ?? 0;
-    const dt = mxB - mxA;
-    const nextIsTimelyOrReceived = rxB <= second || rxB - mxB <= 1.0;
-
-    if (
-      dt > 0 &&
-      dt <= MAX_INTERP_GAP_S &&
-      second >= mxA &&
-      second <= mxB &&
-      rxA <= second &&
-      nextIsTimelyOrReceived &&
-      (flgB & SIM_FLAG_OUTLIER) === 0
-    ) {
-      hasNext = true;
-      bIdx = b;
-      dtGap = dt;
-      frac = clamp((second - mxA) / dt, 0, 1);
-
-      const hdgB = ((bus.hdg[b] % 360) + 360) % 360;
-      const deltaHdg = shortestAngleDiff(hdgA, hdgB);
-      rawLon = bus.lon[a] + (bus.lon[b] - bus.lon[a]) * frac;
-      rawLat = bus.lat[a] + (bus.lat[b] - bus.lat[a]) * frac;
-      speedKmh = bus.spd[a] + (bus.spd[b] - bus.spd[a]) * frac;
-      rawHeadingDeg = (hdgA + deltaHdg * frac + 360) % 360;
-      flags = flgA | (frac >= 0.5 ? flgB : 0);
-      quality = Math.abs(second - mxA) < 1e-6 ? "observed" : "estimated";
-    }
-  }
-
-  let finalLon = rawLon;
-  let finalLat = rawLat;
-  let targetHeadingDeg = rawHeadingDeg;
-  let onRoute = false;
-  let routeS: number | null = null;
-  let distanceToRouteM = 0;
-
-  if (route) {
-    const projA = projectOntoRoute(
-      route,
-      bus.lon[a],
-      bus.lat[a],
-      hdgA,
-      mem.lastS,
-    );
-
-    if (hasNext && bIdx >= 0) {
-      const hdgB = ((bus.hdg[bIdx] % 360) + 360) % 360;
-      const projB = projectOntoRoute(
-        route,
-        bus.lon[bIdx],
-        bus.lat[bIdx],
-        hdgB,
-        projA.s,
-      );
-      const ds = projB.s - projA.s;
-      const maxReasonableAdvance = Math.max(240, dtGap * 36);
-      const maxDist = Math.max(projA.distanceM, projB.distanceM);
-
-      if (
-        maxDist <= ROUTE_SNAP_THRESHOLD_M &&
-        ds >= -4 &&
-        ds <= maxReasonableAdvance
-      ) {
-        const interpS = clamp(
-          projA.s + ds * frac,
-          0,
-          route.totalLength,
-        );
-        const curvePt = sampleRouteAtArcLength(route, interpS, laneOffsetM);
-        const blendOff = smoothstep(
-          ROUTE_BLEND_START_M,
-          ROUTE_SNAP_THRESHOLD_M,
-          maxDist,
-        );
-        const rawOffset = applyRightHandLaneOffset(
-          rawLon,
-          rawLat,
-          rawHeadingDeg,
-          laneOffsetM,
-        );
-
-        finalLon = curvePt.lon + (rawOffset[0] - curvePt.lon) * blendOff;
-        finalLat = curvePt.lat + (rawOffset[1] - curvePt.lat) * blendOff;
-        targetHeadingDeg =
-          (curvePt.headingDeg +
-            shortestAngleDiff(curvePt.headingDeg, rawHeadingDeg) * blendOff +
-            360) %
-          360;
-        onRoute = true;
-        routeS = interpS;
-        distanceToRouteM =
-          projA.distanceM + (projB.distanceM - projA.distanceM) * frac;
-      } else {
-        const projRaw = projectOntoRoute(
-          route,
-          rawLon,
-          rawLat,
-          rawHeadingDeg,
-          mem.lastS,
-        );
-        distanceToRouteM = projRaw.distanceM;
-        const shifted = applyRightHandLaneOffset(
-          rawLon,
-          rawLat,
-          rawHeadingDeg,
-          laneOffsetM,
-        );
-        finalLon = shifted[0];
-        finalLat = shifted[1];
-      }
-    } else if (projA.distanceM <= ROUTE_SNAP_THRESHOLD_M) {
-      const curvePt = sampleRouteAtArcLength(route, projA.s, laneOffsetM);
-      const blendOff = smoothstep(
-        ROUTE_BLEND_START_M,
-        ROUTE_SNAP_THRESHOLD_M,
-        projA.distanceM,
-      );
-      const rawOffset = applyRightHandLaneOffset(
-        rawLon,
-        rawLat,
-        rawHeadingDeg,
-        laneOffsetM,
-      );
-      finalLon = curvePt.lon + (rawOffset[0] - curvePt.lon) * blendOff;
-      finalLat = curvePt.lat + (rawOffset[1] - curvePt.lat) * blendOff;
-      targetHeadingDeg =
-        (curvePt.headingDeg +
-          shortestAngleDiff(curvePt.headingDeg, rawHeadingDeg) * blendOff +
-          360) %
-        360;
-      onRoute = true;
-      routeS = projA.s;
-      distanceToRouteM = projA.distanceM;
-    } else {
-      distanceToRouteM = projA.distanceM;
-      const shifted = applyRightHandLaneOffset(
-        rawLon,
-        rawLat,
-        rawHeadingDeg,
-        laneOffsetM,
-      );
-      finalLon = shifted[0];
-      finalLat = shifted[1];
-    }
-  } else {
-    const shifted = applyRightHandLaneOffset(
-      rawLon,
-      rawLat,
-      rawHeadingDeg,
-      laneOffsetM,
-    );
-    finalLon = shifted[0];
-    finalLat = shifted[1];
-  }
-
-  // Smooth heading damping for fluid corner steering
-  if (scrubbed) {
-    mem.smoothHeadingDeg = targetHeadingDeg;
-  } else {
-    const dt = clamp(dtSeconds, 0.001, 0.1);
-    const alpha = 1 - Math.exp(-dt * 9.5);
-    const dAng = shortestAngleDiff(mem.smoothHeadingDeg, targetHeadingDeg);
-    mem.smoothHeadingDeg = (mem.smoothHeadingDeg + dAng * alpha + 360) % 360;
-  }
-
-  mem.lastS = routeS;
-  mem.lastSimTime = second;
-
-  return {
-    lon: finalLon,
-    lat: finalLat,
-    speedKmh,
-    headingDeg: mem.smoothHeadingDeg,
-    flags,
-    quality,
-    active,
-    onRoute,
-    routeS,
-    distanceToRouteM,
-    routePath: route ?? null,
-  };
+export function turnSignal(pose: SmoothBusPose, second: number): -1 | 0 | 1 {
+  if (!pose.routePath || pose.routeS === null || pose.speedKmh < 5 || Math.floor(second * 2) % 2 !== 0) return 0;
+  const ahead = sampleRouteAtArcLength(pose.routePath, pose.routeS + 15);
+  const turn = shortestAngleDiff(pose.headingDeg, ahead.headingDeg);
+  return turn > 23 ? 1 : turn < -23 ? -1 : 0;
 }
 
 export type HeadwayAdjustableBus = {
-  id: string;
-  lon: number;
-  lat: number;
-  headingDeg: number;
-  onRoute: boolean;
-  routeS: number | null;
-  routePath: CompiledRoutePath | null;
+  id: string; lon: number; lat: number; headingDeg: number; speedKmh: number;
+  routeS: number | null; routePath: CompiledRoutePath | null; laneOffset: number;
+  tripId: string; departure: number; hidden?: boolean;
 };
 
-/**
- * Logical Anti-Overlap / Headway Spacing:
- * Ensures no two same-direction buses (heading diff < 40 deg, same lane) ever clip or intersect.
- * Trailing buses smoothly yield along their route arc length (or along -heading when off-route).
- */
-export function resolveBusHeadwaySpacing(
-  buses: HeadwayAdjustableBus[],
-  dtSeconds: number,
-  cache: BusMotionCache,
-  minHeadwayM = MIN_BUS_HEADWAY_M,
-  laneOffsetM = RIGHT_HAND_LANE_OFFSET_M,
-): void {
-  const n = buses.length;
-  if (n < 2) return;
+type PlacedBus = { x: number; z: number; fx: number; fz: number; ride: HeadwayAdjustableBus };
+type HeadwayState = { tripId: string; path: CompiledRoutePath; s: number; desired: number };
+export type BusMotionCache = Map<string, HeadwayState>;
+const roadFrame = { originLon: DEFAULT_ORIGIN[0], originLat: DEFAULT_ORIGIN[1], cosLat: Math.cos(DEFAULT_ORIGIN[1] * Math.PI / 180) };
 
-  const originLon = DEFAULT_ORIGIN[0];
-  const originLat = DEFAULT_ORIGIN[1];
-  const cosLat = Math.max(0.1, Math.cos((originLat * Math.PI) / 180));
+function footprint(ride: HeadwayAdjustableBus): PlacedBus {
+  const p = toXZ(ride.lon, ride.lat, roadFrame);
+  const angle = ride.headingDeg * Math.PI / 180;
+  return { ...p, fx: Math.sin(angle), fz: -Math.cos(angle), ride };
+}
 
-  const xs = new Float64Array(n);
-  const zs = new Float64Array(n);
-  const fxs = new Float64Array(n);
-  const fzs = new Float64Array(n);
-  const targetHold = new Float64Array(n);
+function overlaps(a: PlacedBus, b: PlacedBus) {
+  const dx = b.x - a.x, dz = b.z - a.z;
+  if (Math.abs(dx) > 13 || Math.abs(dz) > 13) return false;
+  const alignment = Math.abs(a.fx * b.fx + a.fz * b.fz);
+  const cross = Math.abs(a.fx * b.fz - a.fz * b.fx);
+  const halfLength = 6.1, halfWidth = 1.55;
+  const longitudinal = halfLength * (1 + alignment) + halfWidth * cross;
+  const lateral = halfWidth * (1 + alignment) + halfLength * cross;
+  return Math.abs(dx * a.fx + dz * a.fz) < longitudinal &&
+    Math.abs(dx * b.fx + dz * b.fz) < longitudinal &&
+    Math.abs(dx * a.fz - dz * a.fx) < lateral &&
+    Math.abs(dx * b.fz - dz * b.fx) < lateral;
+}
 
-  const syncCoords = (idx: number) => {
-    const b = buses[idx];
-    const p = lngLatToLocalXZ(b.lon, b.lat, originLon, originLat, cosLat);
-    xs[idx] = p.x;
-    zs[idx] = p.z;
-    const rad = (b.headingDeg * Math.PI) / 180;
-    fxs[idx] = Math.sin(rad);
-    fzs[idx] = -Math.cos(rad);
-  };
-
-  for (let i = 0; i < n; i++) syncCoords(i);
-
-  const minSq = minHeadwayM * minHeadwayM;
-
-  // 6 relaxation passes resolve dense multi-bus queues cleanly at traffic jams & stops (even at 0 km/h)
-  for (let pass = 0; pass < 6; pass++) {
-    let anyAdjusted = false;
-
-    for (let i = 0; i < n; i++) {
-      for (let j = i + 1; j < n; j++) {
-        const hDiff = Math.abs(
-          shortestAngleDiff(buses[i].headingDeg, buses[j].headingDeg),
-        );
-        if (hDiff >= 50) continue;
-
-        const dx = xs[j] - xs[i];
-        const dz = zs[j] - zs[i];
-        const distSq = dx * dx + dz * dz;
-        if (distSq >= minSq) continue;
-
-        // Average forward direction
-        let fx = fxs[i] + fxs[j];
-        let fz = fzs[i] + fzs[j];
-        const fl = Math.hypot(fx, fz);
-        if (fl < 1e-5) continue;
-        fx /= fl;
-        fz /= fl;
-
-        const rx = -fz;
-        const rz = fx;
-        const along = dx * fx + dz * fz;
-        const across = Math.abs(dx * rx + dz * rz);
-        if (across >= SAME_LANE_LATERAL_M) continue;
-
-        // Determine trailing bus (ahead along forward vector is leader)
-        let trailingIdx: number;
-        if (Math.abs(along) > 0.25) {
-          trailingIdx = along > 0 ? i : j;
-        } else {
-          trailingIdx = buses[i].id > buses[j].id ? i : j;
-        }
-
-        const push = minHeadwayM - Math.abs(along) + 0.25;
-        if (push <= 0.05) continue;
-
-        targetHold[trailingIdx] += push;
-        const tb = buses[trailingIdx];
-        if (tb.onRoute && tb.routePath && tb.routeS !== null && tb.routeS >= push) {
-          const nextS = tb.routeS - push;
-          const pt = sampleRouteAtArcLength(tb.routePath, nextS, laneOffsetM);
-          tb.routeS = nextS;
-          tb.lon = pt.lon;
-          tb.lat = pt.lat;
-          tb.headingDeg = pt.headingDeg;
-        } else {
-          const nx = xs[trailingIdx] - fx * push;
-          const nz = zs[trailingIdx] - fz * push;
-          const [lon, lat] = localXZToLngLat(
-            nx,
-            nz,
-            originLon,
-            originLat,
-            cosLat,
-          );
-          tb.lon = lon;
-          tb.lat = lat;
-          if (tb.routeS !== null) {
-            tb.routeS = Math.max(0, tb.routeS - push);
-          }
-        }
-        syncCoords(trailingIdx);
-        anyAdjusted = true;
-      }
-    }
-
-    if (!anyAdjusted) break;
+export function resolveBusHeadwaySpacing(buses: HeadwayAdjustableBus[], modelDelta: number, memory: BusMotionCache) {
+  function previous(bus: HeadwayAdjustableBus) {
+    const item = memory.get(bus.id);
+    return item?.tripId === bus.tripId && item.path === bus.routePath ? item : undefined;
   }
-
-  // Smooth holdback release when a leading bus pulls away
-  const dt = clamp(dtSeconds, 0.001, 0.1);
-  for (let i = 0; i < n; i++) {
-    const b = buses[i];
-    const mem = cache.get(b.id);
-    if (!mem) continue;
-    const req = targetHold[i];
-    if (req >= mem.holdBackM) {
-      mem.holdBackM = req;
-    } else {
-      const released = Math.max(req, mem.holdBackM - dt * 9.0);
-      const extraHold = released - req;
-      mem.holdBackM = released;
-      if (extraHold > 0.1) {
-        if (b.onRoute && b.routePath && b.routeS !== null && b.routeS >= extraHold) {
-          const nextS = b.routeS - extraHold;
-          const pt = sampleRouteAtArcLength(b.routePath, nextS, laneOffsetM);
-          b.routeS = nextS;
-          b.lon = pt.lon;
-          b.lat = pt.lat;
-          b.headingDeg = pt.headingDeg;
-        } else {
-          const p = lngLatToLocalXZ(b.lon, b.lat, originLon, originLat, cosLat);
-          const rad = (b.headingDeg * Math.PI) / 180;
-          const [lon, lat] = localXZToLngLat(
-            p.x - Math.sin(rad) * extraHold,
-            p.z + Math.cos(rad) * extraHold,
-            originLon,
-            originLat,
-            cosLat,
-          );
-          b.lon = lon;
-          b.lat = lat;
-          if (b.routeS !== null) {
-            b.routeS = Math.max(0, b.routeS - extraHold);
-          }
-        }
-        syncCoords(i);
-      }
-    }
+  // An existing queue keeps its order. A newly visible bus enters by its measured progress.
+  const order = [...buses].sort((a, b) => a.departure - b.departure || a.id.localeCompare(b.id));
+  const groups = new Map<CompiledRoutePath | HeadwayAdjustableBus, HeadwayAdjustableBus[]>();
+  for (const bus of order) {
+    const key = bus.routePath ?? bus;
+    const list = groups.get(key) ?? [];
+    list.push(bus);
+    groups.set(key, list);
   }
-
-  // Final strict 2D planar separation pass (post-damping) guarantees zero clipping
-  // even for dense queues of stopped buses (0 km/h) bunched at intersections or terminals
-  const hardDistSq = Math.max(minSq, HARD_SEPARATION_DIST_M * HARD_SEPARATION_DIST_M);
-  for (let pass = 0; pass < 16; pass++) {
-    let anySeparated = false;
-    for (let i = 0; i < n; i++) {
-      for (let j = i + 1; j < n; j++) {
-        const hDiff = Math.abs(
-          shortestAngleDiff(buses[i].headingDeg, buses[j].headingDeg),
-        );
-        if (hDiff >= 50) continue;
-
-        const dx = xs[j] - xs[i];
-        const dz = zs[j] - zs[i];
-        const distSq = dx * dx + dz * dz;
-        if (distSq >= hardDistSq) continue;
-
-        let fx = fxs[i] + fxs[j];
-        let fz = fzs[i] + fzs[j];
-        const fl = Math.hypot(fx, fz);
-        if (fl < 1e-5) continue;
-        fx /= fl;
-        fz /= fl;
-
-        const rx = -fz;
-        const rz = fx;
-        const along = dx * fx + dz * fz;
-        const across = Math.abs(dx * rx + dz * rz);
-        const withinHardOverlap = distSq < HARD_SEPARATION_DIST_M * HARD_SEPARATION_DIST_M;
-        const lateralLimit = withinHardOverlap ? HARD_SEPARATION_LATERAL_M : SAME_LANE_LATERAL_M;
-        if (across >= lateralLimit) continue;
-
-        const trailingIdx =
-          Math.abs(along) > 0.2
-            ? along > 0
-              ? i
-              : j
-            : buses[i].id > buses[j].id
-              ? i
-              : j;
-        const desiredAlong = Math.max(minHeadwayM, HARD_SEPARATION_DIST_M);
-        const push = desiredAlong - Math.abs(along) + 0.25;
-        if (push <= 0.05) continue;
-
-        const tb = buses[trailingIdx];
-        const nx = xs[trailingIdx] - fx * push;
-        const nz = zs[trailingIdx] - fz * push;
-        const [lon, lat] = localXZToLngLat(
-          nx,
-          nz,
-          originLon,
-          originLat,
-          cosLat,
-        );
-        tb.lon = lon;
-        tb.lat = lat;
-        if (tb.routeS !== null) {
-          tb.routeS = Math.max(0, tb.routeS - push);
-        }
-        syncCoords(trailingIdx);
-        anySeparated = true;
+  const placed: PlacedBus[] = [];
+  for (const group of groups.values()) {
+    if (group.length > 1) group.sort((a, b) =>
+      ((previous(b)?.s ?? b.routeS!) - (previous(a)?.s ?? a.routeS!)) || a.departure - b.departure);
+    let leader = Infinity;
+    for (const bus of group) {
+      const path = bus.routePath;
+      if (!path || bus.routeS === null) {
+        const p = footprint(bus);
+        bus.hidden = placed.some((other) => overlaps(p, other));
+        if (!bus.hidden) placed.push(p);
+        continue;
       }
+      const wanted = bus.routeS;
+      const old = previous(bus);
+      const floor = old?.s ?? Math.max(0, wanted - 30);
+      const ceiling = old ? old.s + Math.max(wanted - old.desired, modelDelta * Math.max(2, bus.speedKmh / 3.6)) : wanted;
+      let s = Math.min(wanted, leader - MIN_BUS_HEADWAY_M, ceiling);
+      if (s < 0 || (old && s < floor - 0.025)) {
+        bus.hidden = true;
+        continue;
+      }
+      if (old) s = Math.max(floor, s);
+      function at(progress: number) {
+        Object.assign(bus, sampleRouteAtArcLength(path!, progress, bus.laneOffset));
+        return footprint(bus);
+      }
+      let pose = at(s);
+      if (placed.some((other) => overlaps(pose, other))) {
+        if (s <= floor || placed.some((other) => overlaps(at(floor), other))) {
+          bus.hidden = true;
+          continue;
+        }
+        let lo = floor, hi = s;
+        for (let i = 0; i < 7; i++) {
+          const mid = (lo + hi) / 2, candidate = at(mid);
+          if (placed.some((other) => overlaps(candidate, other))) hi = mid;
+          else lo = mid;
+        }
+        s = lo;
+        pose = at(s);
+      }
+      if (old && modelDelta > 0) bus.speedKmh = (Math.max(0, s - old.s) / modelDelta) * 3.6;
+      bus.routeS = s;
+      leader = s;
+      placed.push(pose);
+      memory.set(bus.id, { tripId: bus.tripId, path, s, desired: wanted });
     }
-    if (!anySeparated) break;
   }
 }
 
-/**
- * Clean 3-color status classification:
- * - "deviation" (Red): active MATH deviation or >60m off planned route
- * - "late" (Orange): traffic jam (<10 km/h), DELAYED flag, unknown gap, or >60s behind stop schedule
- * - "on_time" (Blue): normal on-schedule driving
- */
-export function classifySimBusTone(
-  bus: SimBusTrip,
-  pose: Pick<SmoothBusPose, "flags" | "speedKmh" | "quality" | "distanceToRouteM">,
-  second: number,
-  bundleStartMs: number,
-  jamActive: boolean,
-): "on_time" | "late" | "deviation" {
-  const isOutlier = (pose.flags & SIM_FLAG_OUTLIER) !== 0;
-  const inMathDev =
-    (pose.flags & SIM_FLAG_DEVIATION) !== 0 ||
-    Boolean(bus.math?.deviations.some((d) => second >= d.start_s && second <= d.end_s));
-
-  if (inMathDev || (!isOutlier && pose.distanceToRouteM > 60)) {
-    return "deviation";
-  }
-
-  if (
-    (pose.flags & SIM_FLAG_DELAYED) !== 0 ||
-    pose.quality === "unknown" ||
-    (jamActive && pose.speedKmh < 10)
-  ) {
-    return "late";
-  }
-
-  // Check planned stop schedule delay (>60s behind schedule)
-  const stops = bus.math?.stops;
-  if (stops && stops.length > 0 && Number.isFinite(bundleStartMs)) {
-    const currentMs = bundleStartMs + second * 1000;
-    let latestVisitedDelayS = 0;
-    let overdueUnvisited = false;
-
-    for (let i = 0; i < stops.length; i++) {
-      const st = stops[i];
-      const plannedMs = Date.parse(st.planned_at);
-      if (!Number.isFinite(plannedMs)) continue;
-      const actualMs = st.actual_at ? Date.parse(st.actual_at) : null;
-
-      if (actualMs !== null && Number.isFinite(actualMs) && actualMs <= currentMs) {
-        latestVisitedDelayS = (actualMs - plannedMs) / 1000;
-      } else if (
-        plannedMs <= currentMs - 60_000 &&
-        (actualMs === null || actualMs > currentMs)
-      ) {
-        overdueUnvisited = true;
-      }
-    }
-
-    if (latestVisitedDelayS > 60 || overdueUnvisited) {
-      return "late";
-    }
-  }
-
+export function classifySimBusTone(bus: SimBusTrip, pose: Pick<SmoothBusPose, "outside">, second: number, availableAt: number, startMs: number) {
+  if (pose.outside && currentDeparture(bus, second, availableAt).length) return "deviation";
+  const now = startMs + second * 1000;
+  const passed = bus.math.stops.filter((stop) => stop.available_s <= availableAt && stop.actual_at &&
+    Date.parse(stop.actual_at) <= now).at(-1);
+  if (passed?.schedule_status === "late") return "late";
+  if (bus.math.stops.some((stop) => Date.parse(stop.planned_at) + 900_000 < now &&
+      (stop.available_s > availableAt || !stop.actual_at || Date.parse(stop.actual_at) > now))) return "late";
   return "on_time";
 }
-
-// ============================================================================
-// Camera Altitude Helpers & Close Tesla 3rd-Person Drone Chase Camera (3F)
-// ============================================================================
 
 export function altitudeToZoom(
   map: MapLibreMap,
@@ -1089,100 +455,48 @@ export function zoomToAltitude(
   return mpp * dPx * cosPitch;
 }
 
-export type DroneChaseState = {
-  initialized: boolean;
-  bearing: number;
-  pitch: number;
-  altitude: number;
-  centerLon: number;
-  centerLat: number;
-};
+type Spring = { value: number; velocity: number };
+export function smoothDamp(state: Spring, target: number, seconds: number, dt: number) {
+  const omega = 2 / seconds;
+  const away = state.value - target;
+  const impulse = (state.velocity + omega * away) * dt;
+  const decay = Math.exp(-omega * dt);
+  state.value = target + (away + impulse) * decay;
+  state.velocity = (state.velocity - omega * impulse) * decay;
+  return state.value;
+}
 
-export function createDroneChaseState(): DroneChaseState {
+export function createDroneChaseState() {
   return {
     initialized: false,
-    bearing: 0,
-    pitch: 67,
-    altitude: 12.5,
-    centerLon: DEFAULT_ORIGIN[0],
-    centerLat: DEFAULT_ORIGIN[1],
+    x: { value: 0, velocity: 0 },
+    z: { value: 0, velocity: 0 },
+    bearing: { value: 0, velocity: 0 },
   };
 }
 
-/**
- * Close Tesla 3rd-Person Drone Chase Camera (3F):
- * - ~22m behind the bus, altitude ~11.5-14.0m, pitch ~67 deg
- * - Looks ~28m down the road past the bus roof with the bus framed cleanly in the lower third
- * - Silky exponential spring-damped bearing along the shortest angular arc
- */
 export function followCamera(
   map: MapLibreMap,
-  pose: {
-    lon: number;
-    lat: number;
-    headingDeg: number;
-    speedKmh: number;
-  },
-  state: DroneChaseState,
-  dtSeconds: number,
-): DroneChaseState {
-  const dt = Math.min(0.12, Math.max(0.004, dtSeconds));
-  const speedRatio = clamp(pose.speedKmh / 55, 0, 1);
-
-  const targetPitch = 66.5 + speedRatio * 1.5; // ~67 deg
-  const targetAlt = 11.8 + speedRatio * 2.4; // ~11.8..14.2 m
-  const targetBehindM = 21.5 + speedRatio * 2.0; // ~22 m behind the bus
-
-  const computeLookAhead = (alt: number, pitchDeg: number) => {
-    const horizDist = alt * Math.tan((pitchDeg * Math.PI) / 180);
-    // Keeps camera eye ~22m behind the bus so the bus sits comfortably above the dock
-    // while looking 28m+ down the avenue over the bus roof
-    return clamp(horizDist - targetBehindM, 7.5, 28);
-  };
-
+  pose: { lon: number; lat: number; headingDeg: number; speedKmh: number },
+  state: ReturnType<typeof createDroneChaseState>,
+  dt: number,
+) {
+  const pitch = 66;
+  const altitude = 13.8;
+  const bus = toXZ(pose.lon, pose.lat, roadFrame);
   if (!state.initialized) {
     state.initialized = true;
-    state.bearing = pose.headingDeg;
-    state.pitch = targetPitch;
-    state.altitude = targetAlt;
-    const ahead = offsetMeters(
-      [pose.lon, pose.lat],
-      state.bearing,
-      computeLookAhead(state.altitude, state.pitch),
-    );
-    state.centerLon = ahead[0];
-    state.centerLat = ahead[1];
-  } else {
-    // Shortest-arc exponential spring-damped bearing
-    const deltaAngle = shortestAngleDiff(state.bearing, pose.headingDeg);
-    const bearingAlpha = 1 - Math.exp(-dt * 4.8);
-    state.bearing = (state.bearing + deltaAngle * bearingAlpha + 360) % 360;
-
-    const scalarAlpha = 1 - Math.exp(-dt * 3.6);
-    state.pitch += (targetPitch - state.pitch) * scalarAlpha;
-    state.altitude += (targetAlt - state.altitude) * scalarAlpha;
-
-    const lookAheadM = computeLookAhead(state.altitude, state.pitch);
-    const ahead = offsetMeters([pose.lon, pose.lat], state.bearing, lookAheadM);
-    const posAlpha = 1 - Math.exp(-dt * 9.5);
-    state.centerLon += (ahead[0] - state.centerLon) * posAlpha;
-    state.centerLat += (ahead[1] - state.centerLat) * posAlpha;
+    state.x = { value: bus.x, velocity: 0 };
+    state.z = { value: bus.z, velocity: 0 };
+    state.bearing = { value: pose.headingDeg, velocity: 0 };
   }
-
-  const zoom = clamp(
-    altitudeToZoom(map, state.altitude, state.pitch, state.centerLat),
-    18.4,
-    19.4,
-  );
-
-  map.jumpTo({
-    center: [state.centerLon, state.centerLat],
-    zoom,
-    pitch: state.pitch,
-    bearing: state.bearing,
-  });
-
-  return state;
+  const direction = state.bearing.value + shortestAngleDiff(state.bearing.value, pose.headingDeg);
+  const bearing = smoothDamp(state.bearing, direction, 0.40, dt);
+  const x = smoothDamp(state.x, bus.x, 0.25, dt);
+  const z = smoothDamp(state.z, bus.z, 0.25, dt);
+  const [lon, lat] = toLngLat({ x, z }, roadFrame);
+  const center = offsetMeters([lon, lat], bearing, 12);
+  map.jumpTo({ center, zoom: altitudeToZoom(map, altitude, pitch, center[1]), pitch, bearing });
 }
 
 export function addGpsLayers(map: MapLibreMap) {
@@ -1282,7 +596,7 @@ export function diagnostics(
   configured: ScenarioEvent[],
 ): FeatureCollection {
   const features: FeatureCollection["features"] = [];
-  const truth = sampleTruth(truthRows, cursor);
+  const truth = truthRows ? lastPoint(truthRows, cursor) : undefined;
   if (truth)
     features.push({
       type: "Feature",
@@ -1292,19 +606,7 @@ export function diagnostics(
   const visible = observedEvent(rows, cursor)
     .filter((p) => cursor - (p.receivedSecond ?? p.second) <= 90)
     .slice(-14);
-  const outliers = visible.filter(
-    (p) =>
-      suspect.has(p.timestamp) ||
-      configured.some(
-        (event) =>
-          (event.kind === "outlier" &&
-            p.second >= event.second &&
-            p.second < event.second + 6) ||
-          (event.kind === "gps_spoof" &&
-            p.second >= event.second &&
-            p.second < event.second + event.duration),
-      ),
-  );
+  const outliers = visible.filter((point) => suspect.has(point.timestamp));
   const standout = outliers.at(-1);
   for (const segment of trackSegments(
     visible.filter(
@@ -1325,7 +627,7 @@ export function diagnostics(
     if (outliers.includes(p) && p !== standout) continue;
     const outlier = p === standout;
     const reference = outlier
-      ? (sampleTruth(truthRows, p.second) ?? reliable)
+      ? reliable
       : undefined;
     const amount = reference
       ? Math.round(meters(coordinate(reference), coordinate(p)))

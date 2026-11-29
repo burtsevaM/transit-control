@@ -40,13 +40,13 @@ export function statusLabelForTone(tone: BusHudTone): string {
   }
 }
 
-const ATLAS_W = 4096;
-const ATLAS_H = 2048;
-const COLS = 16;
-const ROWS = 16;
+const ATLAS_W = 2048;
+const ATLAS_H = 1024;
+const COLS = 8;
+const ROWS = 8;
 const SLOT_W = ATLAS_W / COLS; // 256
 const SLOT_H = ATLAS_H / ROWS; // 128
-export const MAX_HUD_SLOTS = COLS * ROWS; // 256
+export const MAX_HUD_SLOTS = COLS * ROWS;
 
 const VERTEX_SHADER = /* glsl */ `
   attribute vec3 aAnchor;
@@ -99,6 +99,7 @@ const FRAGMENT_SHADER = /* glsl */ `
     float alpha = tex.a * vOpacity;
     if (alpha < 0.02) discard;
     gl_FragColor = vec4(tex.rgb, alpha);
+    #include <colorspace_fragment>
   }
 `;
 
@@ -218,18 +219,20 @@ export class BusHudAtlas {
   // Camera basis cache for zero-allocation screen-space decluttering & distance culling
   private readonly camRight = new THREE.Vector3(1, 0, 0);
   private readonly camUp = new THREE.Vector3(0, 1, 0);
-  private readonly camFwd = new THREE.Vector3(0, 0, -1);
   private readonly projScratch = new THREE.Vector3();
   private readonly candidates: Array<{
     item: BusHudItem;
     dist: number;
-    sx: number;
-    sy: number;
+    bounds: [number, number, number, number];
     opacity: number;
     compact: boolean;
   }> = [];
-  private readonly acceptedX: number[] = [];
-  private readonly acceptedY: number[] = [];
+  private readonly accepted: [number, number, number, number][] = [];
+  private readonly center = new THREE.Vector3();
+
+  get visibleCount() {
+    return this.mesh.count;
+  }
 
   constructor() {
     this.canvas = document.createElement("canvas");
@@ -274,7 +277,7 @@ export class BusHudAtlas {
         uCamPos: { value: new THREE.Vector3(0, 100, 100) },
       },
       transparent: true,
-      depthTest: false,
+      depthTest: true,
       depthWrite: false,
       side: THREE.DoubleSide,
     });
@@ -299,8 +302,6 @@ export class BusHudAtlas {
   ) {
     this.camRight.copy(right).normalize();
     this.camUp.copy(up).normalize();
-    // Right-handed Three.js camera forward = up x right
-    this.camFwd.crossVectors(this.camUp, this.camRight).normalize();
     this.material.uniforms.uCamRight.value.copy(this.camRight);
     this.material.uniforms.uCamUp.value.copy(this.camUp);
     this.material.uniforms.uCamPos.value.copy(pos);
@@ -523,192 +524,71 @@ export class BusHudAtlas {
    *  - Simultaneous badge caps (<=10 in chase/close view, <=18 in overview)
    *  - Selected bus always prioritized and visible
    */
-  update(
-    items: BusHudItem[],
-    zoom: number,
-    camPos: THREE.Vector3,
-    camera?: THREE.Camera,
-    viewport?: { width: number; height: number },
-  ) {
-    const vw =
-      viewport?.width ??
-      (typeof window !== "undefined" ? window.innerWidth : 1440);
-    const vh =
-      viewport?.height ??
-      (typeof window !== "undefined" ? window.innerHeight : 900);
-    const aspect = Math.max(0.5, vw / Math.max(1, vh));
-    // MapLibre default vertical FOV ~36.87 deg -> tan(fov/2) = 1/3
-    const tanHalfFov = 0.3333;
-
-    // Detect close / 3F chase camera view
-    let selectedDist = Infinity;
-    for (let i = 0; i < items.length; i++) {
-      if (items[i].selected) {
-        const dx = items[i].x - camPos.x;
-        const dy = items[i].y + 4.95 - camPos.y;
-        const dz = items[i].z - camPos.z;
-        selectedDist = Math.hypot(dx, dy, dz);
-        break;
-      }
-    }
-    const highPitch = -this.camFwd.y < 0.62; // pitch > ~52 deg
-    const isCloseOrChase =
-      zoom >= 16.5 || camPos.y < 60 || selectedDist < 60 || (highPitch && zoom >= 15.2);
-    const maxVisible = isCloseOrChase ? 10 : 18;
-    const denseFleet = items.length > 16;
-
-    // 1. Filter & project candidates to 2D screen space
+  update(items: BusHudItem[], zoom: number, camPos: THREE.Vector3, camera: THREE.Camera, vw: number, vh: number) {
+    const close = zoom >= 17.2 || camPos.y < 60;
+    const maxVisible = close ? 8 : 14;
     this.candidates.length = 0;
+    for (const item of items) {
+      this.center.set(item.x, item.y + 4.95, item.z);
+      const dist = this.center.distanceTo(camPos);
+      const maxRange = close ? 155 : 950;
+      if (!item.selected && (zoom < 12.5 || dist > maxRange)) continue;
+      const opacity = item.selected ? 1 : Math.min(1, (maxRange - dist) / (close ? 48 : 180));
+      if (opacity < 0.04) continue;
 
-    for (let i = 0; i < items.length; i++) {
-      const item = items[i];
-      const anchorY = item.y + 4.95; // Cleanly above 3.15m bus roof (never touches roof)
-      const dx = item.x - camPos.x;
-      const dy = anchorY - camPos.y;
-      const dz = item.z - camPos.z;
-      const dist = Math.hypot(dx, dy, dz);
-
-      let opacity = 1;
-      let compact = false;
-
-      if (!item.selected) {
-        if (zoom < 12.5) {
-          continue;
-        }
-        if (isCloseOrChase) {
-          if (dist > 140) continue;
-          if (dist > 90) {
-            opacity = Math.max(0, (140 - dist) / 50);
-          }
-          if (dist > 72) {
-            compact = true;
-          }
-        } else {
-          // Overview distance fade so distant horizon buses don't pile up
-          if (highPitch && dist > 1200) continue;
-          if (highPitch && dist > 800) {
-            opacity *= Math.max(0, (1200 - dist) / 400);
-          }
-          if (zoom < 14.8) {
-            compact = true;
-            opacity *= Math.min(1, (zoom - 12.5) / 0.6);
-          } else if (denseFleet && dist > 420) {
-            compact = true;
-            opacity *= dist > 1100 ? 0.55 : 0.85;
-          }
+      const compact = !item.selected && (zoom < 14.8 || dist > (close ? 72 : 360));
+      const scale = item.selected ? 1.14 : compact ? 0.8 : 0.94;
+      const width = Math.max(2.2, Math.min(200, dist * 0.115)) * scale;
+      this.center.y += Math.max(0.45, Math.min(28, dist * 0.02));
+      this.projScratch.copy(this.center).project(camera);
+      if (Math.abs(this.projScratch.z) > 1) continue;
+      const bounds: [number, number, number, number] = [Infinity, Infinity, -Infinity, -Infinity];
+      for (const sx of [-1, 1]) {
+        for (const sy of [-1, 1]) {
+          const corner = this.projScratch.copy(this.center)
+            .addScaledVector(this.camRight, sx * width / 2)
+            .addScaledVector(this.camUp, sy * width / 4).project(camera);
+          const x = (corner.x * 0.5 + 0.5) * vw;
+          const y = (0.5 - corner.y * 0.5) * vh;
+          bounds[0] = Math.min(bounds[0], x);
+          bounds[1] = Math.min(bounds[1], y);
+          bounds[2] = Math.max(bounds[2], x);
+          bounds[3] = Math.max(bounds[3], y);
         }
       }
-
-      if (opacity <= 0.02) continue;
-
-      // Project anchor to screen coordinates (sx, sy)
-      let sx = 0;
-      let sy = 0;
-      let inFront = true;
-
-      if (camera) {
-        this.projScratch.set(item.x, anchorY, item.z).project(camera);
-        inFront = this.projScratch.z >= -1 && this.projScratch.z <= 1;
-        sx = (this.projScratch.x * 0.5 + 0.5) * vw;
-        sy = (0.5 - this.projScratch.y * 0.5) * vh;
-      } else {
-        const depth =
-          dx * this.camFwd.x + dy * this.camFwd.y + dz * this.camFwd.z;
-        if (depth <= 1.0) {
-          inFront = false;
-        } else {
-          const vx =
-            dx * this.camRight.x + dy * this.camRight.y + dz * this.camRight.z;
-          const vy =
-            dx * this.camUp.x + dy * this.camUp.y + dz * this.camUp.z;
-          const ndcX = vx / (depth * tanHalfFov * aspect);
-          const ndcY = vy / (depth * tanHalfFov);
-          sx = (ndcX * 0.5 + 0.5) * vw;
-          sy = (0.5 - ndcY * 0.5) * vh;
-        }
-      }
-
-      if (!item.selected) {
-        // Skip behind-camera, offscreen, or topbar-horizon-wall badges
-        if (!inFront) continue;
-        if (sx < -40 || sx > vw + 40 || sy < 68 || sy > vh - 40) continue;
-      }
-
-      this.candidates.push({ item, dist, sx, sy, opacity, compact });
+      if (bounds[0] < 80 || bounds[1] < (vw > 1580 ? 85 : 132) || bounds[2] > vw - 80 || bounds[3] > vh - 105) continue;
+      this.candidates.push({ item, dist, opacity, compact, bounds });
     }
-
-    // 2. Sort: selected bus first, then nearest to camera first
-    this.candidates.sort((a, b) => {
-      if (a.item.selected !== b.item.selected) {
-        return a.item.selected ? -1 : 1;
-      }
-      return a.dist - b.dist;
-    });
-
-    // 3. Greedy 2D screen-space decluttering (105px x 48px) + simultaneous cap
-    this.acceptedX.length = 0;
-    this.acceptedY.length = 0;
-
+    this.candidates.sort((a, b) => Number(b.item.selected) - Number(a.item.selected) || a.dist - b.dist);
+    this.accepted.length = 0;
     let count = 0;
     let atlasDirty = false;
-    const minSepX = 105;
-    const minSepY = 48;
-
-    for (
-      let i = 0;
-      i < this.candidates.length && count < MAX_HUD_SLOTS;
-      i++
-    ) {
-      const cand = this.candidates[i];
-      const { item, sx, sy, opacity, compact } = cand;
-
-      if (!item.selected) {
-        if (count >= maxVisible) break;
-        let overlaps = false;
-        for (let j = 0; j < this.acceptedX.length; j++) {
-          if (
-            Math.abs(sx - this.acceptedX[j]) < minSepX &&
-            Math.abs(sy - this.acceptedY[j]) < minSepY
-          ) {
-            overlaps = true;
-            break;
-          }
-        }
-        if (overlaps) continue;
-      }
-
-      this.acceptedX.push(sx);
-      this.acceptedY.push(sy);
-
+    for (const { item, opacity, compact, bounds } of this.candidates) {
+      if (count >= maxVisible) break;
+      if (this.accepted.some((b) => bounds[0] < b[2] + 4 && bounds[2] + 4 > b[0] &&
+          bounds[1] < b[3] + 4 && bounds[3] + 4 > b[1])) continue;
+      this.accepted.push(bounds);
+      const speed = Math.round(item.speedKmh / 2) * 2;
       const slot = this.allocSlot(item.id);
       const canonicalTone = normalizeBusHudTone(item.tone);
-      const roundedSpeed = Math.round(item.speedKmh);
-      const hash = `${this.atmosphere}|${compact ? 1 : 0}|${item.selected ? 1 : 0}|${canonicalTone}|${item.routeLabel}|${roundedSpeed}`;
-
+      const hash = `${this.atmosphere}|${compact}|${item.selected}|${canonicalTone}|${item.routeLabel}|${speed}`;
       if (this.slotHashes[slot] !== hash) {
-        this.drawSlot(slot, item, compact);
+        this.drawSlot(slot, { ...item, speedKmh: speed }, compact);
         this.slotHashes[slot] = hash;
         atlasDirty = true;
       }
-
       const col = slot % COLS;
       const row = Math.floor(slot / COLS);
-
       this.anchors[count * 3] = item.x;
       this.anchors[count * 3 + 1] = item.y + 4.95;
       this.anchors[count * 3 + 2] = item.z;
-
       this.uvOffsets[count * 2] = col / COLS;
       this.uvOffsets[count * 2 + 1] = (ROWS - 1 - row) / ROWS;
-
-      const s = item.selected ? 1.14 : compact ? 0.8 : 0.94;
-      this.scales[count * 2] = s;
-      this.scales[count * 2 + 1] = 1.0;
-
+      this.scales[count * 2] = item.selected ? 1.14 : compact ? 0.8 : 0.94;
+      this.scales[count * 2 + 1] = 1;
       this.opacities[count] = opacity;
       count++;
     }
-
     this.mesh.count = count;
     this.anchorAttr.needsUpdate = true;
     this.uvOffsetAttr.needsUpdate = true;

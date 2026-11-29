@@ -21,6 +21,7 @@ type RoadSeg = {
   maxX: number;
   minZ: number;
   maxZ: number;
+  clearance: number;
 };
 
 type TreePlacement = {
@@ -36,9 +37,9 @@ const PARK_ZA_SAYMOY_COORD: Coordinate = [73.4398, 61.2484];
 const PARK_SHELTER_COORD: Coordinate = [73.439824, 61.248417];
 
 const BUILDING_BUFFER_M = 4.2;
-const ROAD_HALF_BUFFER_M = 8.8;
+const ROAD_HALF_BUFFER_M = 11.5;
 const SHELTER_CLEAR_M = 14.0;
-const TARGET_MAX_TREES = 860;
+const TARGET_MAX_TREES = 960;
 
 // Natural summer foliage palettes (zero neon!)
 const DECIDUOUS_GREENS = [
@@ -121,7 +122,6 @@ function mergeColoredParts(
 
   for (const part of parts) {
     const nonIdx = part.geom.index ? part.geom.toNonIndexed() : part.geom;
-    nonIdx.computeVertexNormals();
     const pos = nonIdx.getAttribute("position");
     const norm = nonIdx.getAttribute("normal");
     for (let i = 0; i < pos.count; i++) {
@@ -221,8 +221,8 @@ function createDeciduousTreeGeometries(): {
   ];
 
   const foliageParts = lobeSpecs.map((l) => {
-    const g = new THREE.IcosahedronGeometry(l.r, 1);
-    perturbGeometry(g, 0.14, l.seed);
+    const g = new THREE.IcosahedronGeometry(l.r, 2);
+    perturbGeometry(g, 0.17, l.seed);
     g.scale(l.sx, l.sy, l.sz);
     g.translate(l.ox, l.oy, l.oz);
     return {
@@ -404,9 +404,10 @@ export function buildCityGreenery(
   }
 
   const roadGrid = new Map<string, RoadSeg[]>();
-  const allRoadSegs: RoadSeg[] = [];
 
-  for (const road of cartography.roads) {
+  const roads = [...cartography.roads, ...(cartography.street_roads ?? [])];
+  for (const [network, clearance] of [[roads, ROAD_HALF_BUFFER_M], [cartography.paths ?? [], 4.5]] as const) {
+    for (const road of network) {
     if (road.length < 2) continue;
     for (let i = 0; i < road.length - 1; i++) {
       const a = toEnu(road[i][0], road[i][1]);
@@ -417,12 +418,12 @@ export function buildCityGreenery(
         az: a[1],
         bx: b[0],
         bz: b[1],
-        minX: Math.min(a[0], b[0]) - ROAD_HALF_BUFFER_M,
-        maxX: Math.max(a[0], b[0]) + ROAD_HALF_BUFFER_M,
-        minZ: Math.min(a[1], b[1]) - ROAD_HALF_BUFFER_M,
-        maxZ: Math.max(a[1], b[1]) + ROAD_HALF_BUFFER_M,
+        minX: Math.min(a[0], b[0]) - clearance,
+        maxX: Math.max(a[0], b[0]) + clearance,
+        minZ: Math.min(a[1], b[1]) - clearance,
+        maxZ: Math.max(a[1], b[1]) + clearance,
+        clearance,
       };
-      allRoadSegs.push(seg);
 
       const minCx = Math.floor(seg.minX / GRID_CELL);
       const maxCx = Math.floor(seg.maxX / GRID_CELL);
@@ -442,6 +443,8 @@ export function buildCityGreenery(
     }
   }
 
+  }
+
   const [parkX, parkZ] = toEnu(PARK_ZA_SAYMOY_COORD[0], PARK_ZA_SAYMOY_COORD[1]);
   const [shelterX, shelterZ] = toEnu(
     PARK_SHELTER_COORD[0],
@@ -454,7 +457,6 @@ export function buildCityGreenery(
   const placements: TreePlacement[] = [];
 
   const bBufSq = BUILDING_BUFFER_M * BUILDING_BUFFER_M;
-  const rBufSq = ROAD_HALF_BUFFER_M * ROAD_HALF_BUFFER_M;
   const shelterSq = SHELTER_CLEAR_M * SHELTER_CLEAR_M;
 
   const isSpotClear = (x: number, z: number, minTreeSpacing: number): boolean => {
@@ -471,7 +473,7 @@ export function buildCityGreenery(
     if (rBucket) {
       for (const s of rBucket) {
         if (x < s.minX || x > s.maxX || z < s.minZ || z > s.maxZ) continue;
-        if (pointToSegDistSq(x, z, s.ax, s.az, s.bx, s.bz) < rBufSq) {
+        if (pointToSegDistSq(x, z, s.ax, s.az, s.bx, s.bz) < s.clearance * s.clearance) {
           return false;
         }
       }
@@ -551,7 +553,7 @@ export function buildCityGreenery(
   };
 
   // 2A. Park Za Saymoy lush natural groves (~180 trees around [73.4398, 61.2484])
-  const parkTarget = 180;
+  const parkTarget = 96;
   for (let attempt = 0; attempt < 980 && placements.length < parkTarget; attempt++) {
     const angle = rng() * Math.PI * 2;
     // Stratified radius concentrating groves around Park Za Saymoy (18m..280m)
@@ -562,53 +564,26 @@ export function buildCityGreenery(
   }
 
   // 2B. Lush street-side avenue boulevards along Surgut corridors (пр. Ленина, ул. 30 лет Победы, ул. Юности, etc.)
-  const boulevardCap = placements.length + 450;
-  for (
-    let i = 0;
-    i < allRoadSegs.length && placements.length < boulevardCap;
-    i++
-  ) {
-    const s = allRoadSegs[i];
-    const dx = s.bx - s.ax;
-    const dz = s.bz - s.az;
-    const len = Math.hypot(dx, dz);
-    if (len < 10) continue;
+  for (const [lon, lat] of cartography.trees ?? []) {
+    const [x, z] = toEnu(lon, lat);
+    tryPlaceTree(x, z, 5.5, 0.15, 0.85, 1.2);
+  }
 
-    const tx = dx / len;
-    const tz = dz / len;
-    const rx = -tz;
-    const rz = tx;
-
-    const spacingAlong = 18;
-    for (
-      let d = 5 + rng() * 7;
-      d < len - 4 && placements.length < boulevardCap;
-      d += spacingAlong
-    ) {
-      const bx = s.ax + tx * d;
-      const bz = s.az + tz * d;
-      for (const side of [-1, 1]) {
-        if (rng() > 0.86) continue;
-        // Try primary curb-side strip (9.6m..13.2m from centerline), then deeper boulevard setback (13.4m..17.2m)
-        const lat1 = (9.6 + rng() * 3.6) * side;
-        const placed = tryPlaceTree(
-          bx + rx * lat1,
-          bz + rz * lat1,
-          8.2,
-          0.22,
-          0.86,
-          1.28,
-        );
-        if (!placed) {
-          const lat2 = (13.4 + rng() * 3.8) * side;
-          tryPlaceTree(
-            bx + rx * lat2,
-            bz + rz * lat2,
-            8.2,
-            0.22,
-            0.84,
-            1.25,
-          );
+  // Walk the complete set of directed SIM corridors before filling courtyards.
+  const boulevardCap = Math.max(placements.length, 750);
+  for (const road of cartography.roads) {
+    for (let i = 1; i < road.length && placements.length < boulevardCap; i++) {
+      const lng = (road[i-1][0] + road[i][0]) / 2, lat = (road[i-1][1] + road[i][1]) / 2;
+      if (!cartography.detail_bounds?.some(([w, s, e, n]) => w <= lng && lng <= e && s <= lat && lat <= n)) continue;
+      const a = toEnu(...road[i - 1]), b = toEnu(...road[i]);
+      const length = Math.hypot(b[0] - a[0], b[1] - a[1]);
+      if (length < 10) continue;
+      const tx = (b[0] - a[0]) / length, tz = (b[1] - a[1]) / length;
+      for (let d = 7 + rng() * 5; d < length - 4; d += 17 + rng() * 10) {
+        const x = a[0] + tx * d, z = a[1] + tz * d;
+        for (const side of [-1, 1]) {
+          const offset = (12.6 + rng() * 5.5) * side;
+          tryPlaceTree(x - tz * offset, z + tx * offset, 8.2, 0.22, 0.88, 1.34);
         }
       }
     }

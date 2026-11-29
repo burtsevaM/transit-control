@@ -14,8 +14,9 @@ import {
   Wrench,
 } from "lucide-react";
 import { usePathname } from "next/navigation";
-import { DEFAULT_BUS_MODELS, type BusModelPreset } from "@/lib/bus-models";
-import { SIM_FLAG_DELAYED, sampleSimBusPose } from "@/lib/sim-adapter";
+import { DEFAULT_BUS_MODELS, validateBusFile, type BusFrontAxis, type BusModelPreset } from "@/lib/bus-models";
+import { SIM_FLAG_REPEAT, upperBound } from "@/lib/sim-adapter";
+import { classifySimBusTone } from "./map-motion";
 import {
   coordinate,
   displayTime,
@@ -47,6 +48,7 @@ export function VehiclePanel() {
     cameraMode,
     cursor,
     simBundle,
+    selectedSimBus,
     defaultBusModelId,
     setDefaultBusModelId,
     busModelOverrides,
@@ -58,42 +60,20 @@ export function VehiclePanel() {
   const page = usePathname();
   const [modelScope, setModelScope] = useState<"vehicle" | "fleet">("vehicle");
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const [axis, setAxis] = useState<BusFrontAxis>("auto");
+  const [modelError, setModelError] = useState("");
 
-  const simBus = simBundle?.buses.find((b) => b.vehicle_id === selected);
-  const simPose = simBus ? sampleSimBusPose(simBus, cursor, true) : null;
-  const inJamWindow = Boolean(
-    simBundle?.jam_corridor.windows.some(
-      ([startS, endS]) => cursor >= startS && cursor <= endS,
-    ),
-  );
-  const isSimDelayed = Boolean(
-    simPose &&
-      ((simPose.flags & SIM_FLAG_DELAYED) !== 0 ||
-        (inJamWindow && simPose.speedKmh < 10)),
-  );
-
-  // Clean 3-color status pill: Синяя (Вовремя), Оранжевая (Опаздывает), Красная (Сбился с пути)
-  const pill =
-    status.departure !== null
-      ? {
-          tone: "critical",
-          label: "Сбился с пути",
-          detail: `${Math.round(status.departure)} м`,
-        }
-      : status.tone === "warning" ||
-          status.tone === "critical" ||
-          isSimDelayed ||
-          Boolean(status.quality)
-        ? {
-            tone: "warning",
-            label: "Опаздывает",
-            detail: status.value || "",
-          }
-        : {
-            tone: "blue",
-            label: "Вовремя",
-            detail: status.value || "",
-          };
+  const simBus = selectedSimBus;
+  const tone = simBus && !status.quality
+    ? classifySimBusTone(simBus, { outside: status.departure !== null }, cursor, cursor, run.start!)
+    : "on_time";
+  const pill = status.quality
+    ? { tone: "neutral", label: status.quality, detail: "" }
+    : tone === "deviation"
+      ? { tone: "critical", label: "Сбился с пути", detail: status.value }
+      : tone === "late"
+        ? { tone: "warning", label: "Опаздывает", detail: status.value }
+        : { tone: "blue", label: "Вовремя", detail: "" };
 
   const allModels = [...DEFAULT_BUS_MODELS, ...customBusModels];
   const hasOverride = Boolean(selected && busModelOverrides[selected]);
@@ -131,14 +111,17 @@ export function VehiclePanel() {
     }
   }
 
-  function handleFileChange(event: ChangeEvent<HTMLInputElement>) {
+  async function handleFileChange(event: ChangeEvent<HTMLInputElement>) {
     const file = event.target.files?.[0];
-    if (!file) return;
-    registerCustomBusModel(
-      file,
-      modelScope === "vehicle" && selected ? selected : undefined,
-    );
     event.target.value = "";
+    if (!file) return;
+    setModelError("");
+    try {
+      await validateBusFile(file);
+      registerCustomBusModel(file, modelScope === "vehicle" ? selected : undefined, axis);
+    } catch (error) {
+      setModelError(error instanceof Error ? error.message : "Не удалось прочитать модель.");
+    }
   }
 
   return (
@@ -163,11 +146,6 @@ export function VehiclePanel() {
               {pill.detail ? " · " + pill.detail : ""}
             </span>
           </p>
-          {status.quality && (
-            <p className="muted confirmed-arrival">
-              Сигнал GPS: {status.quality}
-            </p>
-          )}
           {simBus?.math && (
             <p className="muted confirmed-arrival">
               Оценка рейса:{" "}
@@ -275,10 +253,18 @@ export function VehiclePanel() {
                 </button>
               ))}
             </div>
+            <label className="dialog-field model-axis">
+              <span>Ось носа в модели</span>
+              <select value={axis} onChange={(e) => setAxis(e.target.value as BusFrontAxis)}>
+                <option value="auto">Автоматически</option>
+                {["+X", "-X", "+Z", "-Z"].map((face) => <option key={face}>{face}</option>)}
+              </select>
+            </label>
+            {modelError && <p className="error" role="alert">{modelError}</p>}
             <input
               ref={fileInputRef}
               type="file"
-              accept=".glb,.gltf"
+              accept=".glb"
               className="sr-only"
               aria-label="Загрузить .glb модель из Blender"
               onChange={handleFileChange}
@@ -311,7 +297,7 @@ export function VehiclePanel() {
               <button
                 type="button"
                 className="secondary full"
-                disabled={!status.last && !run.truth?.[selected]?.length}
+                disabled={!status.last}
                 onClick={() => {
                   setCameraMode("3F");
                   close();
@@ -330,126 +316,27 @@ export function VehiclePanel() {
 }
 
 export function GpsDetails() {
-  const { run, selected, cursor, status, report, simBundle, showQaTruth } =
-    useSession();
-  const simulation = usePathname() === "/simulator";
-  const rows = run.fleet[selected] ?? [];
-  const points = observedEvent(rows, cursor);
-  const simBus = simBundle?.buses.find((b) => b.vehicle_id === selected);
-  let simAccuracy: number | null = null;
-  if (simBus && simBus.rx.length) {
-    let idx = -1;
-    for (let i = simBus.rx.length - 1; i >= 0; i--) {
-      if (simBus.rx[i] <= cursor) {
-        idx = i;
-        break;
-      }
-    }
-    if (idx >= 0 && Number.isFinite(simBus.acc[idx]) && simBus.acc[idx] > 0) {
-      simAccuracy = Math.round(simBus.acc[idx]);
-    }
-  }
-  const events = simulation
-    ? run.scenario.events.filter((event) => eventVehicle(event) === selected)
-    : [];
-  const noise = events.find(
-    (e) => e.kind === "gps_noise" && isActive(e, cursor),
-  );
-  const outlier = points.findLast(
-    (point) =>
-      cursor - point.second <= 90 &&
-      (events.some(
-        (e) =>
-          e.kind === "outlier" &&
-          point.second >= e.second &&
-          point.second < e.second + 6,
-      ) ||
-        report.detected.some(
-          (event) => event.kind === "outlier" && event.from === point.timestamp,
-        )),
-  );
-  const raw = status.raw;
-  const reference = outlier
-    ? simulation
-      ? lastPoint(run.truth?.[selected] ?? [], outlier.second)
-      : status.last
-    : undefined;
-  const deviation =
-    reference && outlier
-      ? Math.round(meters(coordinate(reference), coordinate(outlier)))
-      : null;
-  const delivery =
-    raw && run.source !== "import"
-      ? Math.max(0, Math.round((raw.receivedSecond ?? raw.second) - raw.second))
-      : null;
-  const repeat = points.filter(
-    (point) => point.repeatSecond !== undefined && point.repeatSecond <= cursor,
-  ).length;
+  const { selected, cursor, status, report, selectedSimBus, truth, run } = useSession();
+  const bus = selectedSimBus;
+  const received = bus ? upperBound(bus.rx, cursor) : 0;
+  const packet = received ? bus!.packets[received - 1] : undefined;
+  const obs = packet?.observation;
+  const repeated = bus?.flg.slice(0, received).filter((flag) => flag & SIM_FLAG_REPEAT).length ?? 0;
+  const delay = packet ? (Date.parse(packet.received_at) - Date.parse(packet.observation.measured_at)) / 1000 : null;
+  const outlier = report.detected.findLast((event) => event.kind === "outlier");
+  const gap = report.detected.findLast((event) => event.kind === "gps");
   return (
     <div className="gps-details">
-      <p>
-        <BusFront size={18} />
-        <b>{selected ? "Автобус " + selected : "Автобус не выбран"}</b>
-      </p>
-      <p>
-        <Satellite size={18} />
-        {simBus ? "Точность GPS" : "Шум GPS"}{" "}
-        <b>
-          {simAccuracy !== null
-            ? "±" + simAccuracy + " м"
-            : noise
-              ? "σ " + (noise.magnitude || 18) + " м"
-              : "—"}
-        </b>
-      </p>
-      <p>
-        <TriangleAlert size={18} />
-        Выброс GPS{" "}
-        <b>
-          {deviation !== null ? deviation + " м" : outlier ? "Обнаружен" : "—"}
-        </b>
-      </p>
-      <p>
-        <Clock3 size={18} />
-        Измерение <b>{raw ? displayTime(raw.timestamp) : "—"}</b>
-      </p>
-      <p>
-        Получение{" "}
-        <b>
-          {delivery !== null && raw
-            ? displayTime(Date.parse(raw.timestamp) + delivery * 1000)
-            : "—"}
-        </b>
-      </p>
-      <p>
-        Задержка доставки <b>{delivery !== null ? delivery + " с" : "—"}</b>
-      </p>
-      {simulation && repeat > 0 && (
-        <p>
-          Повторы получены <b>{repeat}</b>
-        </p>
-      )}
-      {simulation &&
-        events.some(
-          (event) => event.kind === "delivery_loss" && isActive(event, cursor),
-        ) && (
-          <p>
-            Пропуск сообщения <b>По сценарию</b>
-          </p>
-        )}
+      <p><BusFront size={18} /><b>{selected ? "Автобус " + selected : "Автобус не выбран"}</b></p>
+      <p><Satellite size={18} />Точность GPS <b>{obs?.accuracy_m == null ? "Не указана" : `±${Number(obs.accuracy_m.toFixed(1))} м`}</b></p>
+      <p><Clock3 size={18} />Измерение <b>{obs ? displayTime(obs.measured_at) : "—"}</b></p>
+      <p>Получение <b>{packet && run.source !== "import" ? displayTime(packet.received_at) : "—"}</b></p>
+      <p>Задержка доставки <b>{delay === null || run.source === "import" ? "—" : `${delay} с`}</b></p>
+      {repeated > 0 && <p>Повторы получены <b>{repeated}</b></p>}
+      {outlier && <p><TriangleAlert size={18} />Выброс GPS <b>{displayTime(outlier.from)}</b></p>}
+      {gap && <p>Разрыв наблюдений <b>{displayTime(gap.from)}–{displayTime(gap.to)}</b></p>}
       {status.quality && selected && <p className="muted">{status.quality}</p>}
-      <div className="gps-key">
-        {(simulation || showQaTruth) && (
-          <span>
-            <i />
-            {showQaTruth ? "Эталонная траектория" : "Позиция по сценарию"}
-          </span>
-        )}
-        <span>
-          <i />
-          Получено по GPS
-        </span>
-      </div>
+      <div className="gps-key">{truth && <span><i />Эталонная траектория</span>}<span><i />Получено по GPS</span></div>
     </div>
   );
 }
@@ -458,9 +345,9 @@ export function ScenarioEventsPanel() {
   const { run, draft, selected, cursor, eventId, setEventId, setTransport } =
     useSession();
   const { open } = usePanels();
-  const scenario = run.source === "simulation" ? run.scenario : draft;
+  const scenario = usePathname() === "/simulator" && run.scenario.events.length === 0 ? draft : run.scenario;
   const events = scenario.events.filter(
-    (event) => eventVehicle(event) === selected,
+    (event) => event.vehicle === 0 || eventVehicle(event) === selected || event.id === eventId,
   );
   return (
     <MapPanel id="scenario-events">
@@ -490,17 +377,8 @@ export function ScenarioEventsPanel() {
                   {simulationTime(scenario, event.second)} · {event.duration} с
                   · {selected} · Маршрут {scenario.route}
                 </p>
-                {event.kind === "traffic" && <p>Скорость сценария · 22%</p>}
-                {event.magnitude > 0 && (
-                  <p>
-                    Параметр сценария · {event.magnitude}{" "}
-                    {["outlier", "gps_noise", "gps_bias", "gps_spoof"].includes(
-                      event.kind,
-                    )
-                      ? "м"
-                      : "с"}
-                  </p>
-                )}
+                {typeof event.parameters.speed_factor === "number" && <p>Скорость · {event.parameters.speed_factor * 100}%</p>}
+                {typeof event.parameters.sigma_m === "number" && <p>Разброс GPS · {event.parameters.sigma_m} м</p>}
                 {run.source === "simulation" && (
                   <button
                     className="primary full"
@@ -508,9 +386,11 @@ export function ScenarioEventsPanel() {
                       setTransport({ seconds: event.second, playing: false });
                       if (
                         [
-                          "gps",
+                          "gps_loss",
                           "gps_noise",
-                          "outlier",
+                          "gps_outlier",
+                          "gps_drift",
+                          "delivery_outage",
                           "gps_bias",
                           "gps_spoof",
                           "delivery_delay",

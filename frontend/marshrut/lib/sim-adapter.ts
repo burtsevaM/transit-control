@@ -1,25 +1,11 @@
-import type { SimBundle, SimBusTrip } from "./sim-types.ts";
-import type {
-  Coordinate,
-  Detected,
-  Fleet,
-  PlaybackPoint,
-  Report,
-  Scenario,
-  StopRow,
-} from "./telemetry.ts";
+import { defaultScenario, type Coordinate, type Detected, type Fleet, type PlaybackPoint, type Report } from "./telemetry.ts";
+import type { SimBundle, SimBusTrip, SimRun, SimTruth } from "./sim-types.ts";
 
-// Observable telemetry bitmask flags (produced strictly from delivery & MATH facts, never QA truth).
 export const SIM_FLAG_DELAYED = 1;
 export const SIM_FLAG_REPEAT = 2;
 export const SIM_FLAG_OUTLIER = 4;
-export const SIM_FLAG_DEVIATION = 8;
-
-const DEFAULT_SURGUT_START_ISO = "2026-11-28T07:58:00+05:00";
-const MAX_INTERP_GAP_S = 15;
-const GPS_LOSS_GAP_S = 30;
-const ACTIVE_TAIL_S = 45;
-const METERS_PER_DEG_LAT = 111_195;
+export const MAX_INTERP_GAP_S = 15;
+export const PRESENTATION_BUFFER_S = 15;
 
 export type SimBusPose = {
   lon: number;
@@ -32,524 +18,270 @@ export type SimBusPose = {
   active: boolean;
 };
 
-export type SimSessionData = {
-  scenario: Scenario;
-  fleet: Fleet;
-  truth: Fleet;
-  start: number;
-  end: number;
-  initialSelected: string;
-  initialCursor: number;
-  initialFocus: Coordinate;
-};
-
-type BusIndex = {
-  uMx: number[];
-  uRx: number[];
-  uOrigIdx: number[];
-  lastRx: number;
-};
-
+const rowsCache = new WeakMap<SimBusTrip, PlaybackPoint[]>();
+const byVehicleCache = new WeakMap<SimBundle, Map<string, SimBusTrip[]>>();
 const busStartMsCache = new WeakMap<SimBusTrip, number>();
-const busIndexCache = new WeakMap<SimBusTrip, BusIndex>();
 
-const surgutHHMM = new Intl.DateTimeFormat("ru-RU", {
-  timeZone: "Asia/Yekaterinburg",
-  hour: "2-digit",
-  minute: "2-digit",
-  hour12: false,
-});
-
-function formatSurgutHHMM(iso: string): string {
-  const ms = Date.parse(iso);
-  if (!Number.isFinite(ms)) return "08:00";
-  return surgutHHMM.format(new Date(ms));
-}
-
-function isoAt(startMs: number, offsetSeconds: number): string {
-  return new Date(startMs + Math.round(offsetSeconds * 1000)).toISOString();
-}
-
-function upperBound(arr: number[], target: number): number {
-  let lo = 0;
-  let hi = arr.length;
-  while (lo < hi) {
-    const mid = (lo + hi) >>> 1;
-    if (arr[mid] <= target) lo = mid + 1;
-    else hi = mid;
+export function hydrateRun(run: SimRun): SimBundle {
+  if (run.schema !== "marshrut-sim-v2" || run.mode !== "computed") {
+    throw new Error("Сервер не вернул вычисленный прогон.");
   }
-  return lo;
+  const start = Date.parse(run.meta.start_at);
+  const buses: SimBusTrip[] = run.trips.map((trip) => ({
+    ...trip, rx: [], mx: [], lon: [], lat: [], spd: [], hdg: [], acc: [], flg: [], outside: [], packets: [],
+  }));
+  const byTrip = new Map(buses.map((trip) => [trip.trip_id, trip]));
+  const outliers = new Map(buses.map((trip) => [trip.trip_id, new Set(trip.math.outlier_ids)]));
+  const observed = new Set<string>();
+  for (const packet of run.deliveries) {
+    const { observation: obs, received_at: received } = packet;
+    const bus = byTrip.get(obs.trip_id);
+    if (!bus) continue;
+    const rx = (Date.parse(received) - start) / 1000;
+    const mx = (Date.parse(obs.measured_at) - start) / 1000;
+    let flags = rx > mx + 0.05 ? SIM_FLAG_DELAYED : 0;
+    if (observed.has(obs.observation_id)) flags |= SIM_FLAG_REPEAT;
+    if (outliers.get(obs.trip_id)?.has(obs.observation_id)) flags |= SIM_FLAG_OUTLIER;
+    observed.add(obs.observation_id);
+    bus.rx.push(rx);
+    bus.mx.push(mx);
+    bus.lon.push(obs.position[0]);
+    bus.lat.push(obs.position[1]);
+    bus.spd.push(obs.speed_kmh ?? 0);
+    bus.hdg.push(obs.heading_deg);
+    bus.acc.push(obs.accuracy_m);
+    bus.flg.push(flags);
+    bus.outside.push(bus.math.outside[obs.observation_id] ?? 0);
+    bus.packets.push(packet);
+  }
+  for (const bus of buses) busStartMsCache.set(bus, start);
+  return { ...run, buses };
 }
 
-function getBusIndex(bus: SimBusTrip): BusIndex {
-  const cached = busIndexCache.get(bus);
+export function simTripRows(bus: SimBusTrip): PlaybackPoint[] {
+  const cached = rowsCache.get(bus);
   if (cached) return cached;
-
-  const n = bus.rx.length;
-  // Deduplicate repeats and sort unique observations chronologically by measured time (mx).
-  const byMx = new Map<number, { mx: number; rx: number; origIdx: number }>();
-  let lastRx = n > 0 ? bus.rx[n - 1] : 0;
-
-  for (let i = 0; i < n; i++) {
-    const rx = bus.rx[i];
-    if (rx > lastRx) lastRx = rx;
-    if ((bus.flg[i] ?? 0) & SIM_FLAG_REPEAT) continue;
-    const mx = bus.mx[i];
-    const existing = byMx.get(mx);
-    if (!existing || rx < existing.rx) {
-      byMx.set(mx, { mx, rx, origIdx: i });
-    }
-  }
-
-  const entries = Array.from(byMx.values()).sort((a, b) => a.mx - b.mx);
-  const index: BusIndex = {
-    uMx: entries.map((e) => e.mx),
-    uRx: entries.map((e) => e.rx),
-    uOrigIdx: entries.map((e) => e.origIdx),
-    lastRx,
-  };
-  busIndexCache.set(bus, index);
-  return index;
-}
-
-function headingBetween(
-  lon1: number,
-  lat1: number,
-  lon2: number,
-  lat2: number,
-): number {
-  const east =
-    (lon2 - lon1) * Math.cos((((lat1 + lat2) * 0.5) * Math.PI) / 180);
-  const north = lat2 - lat1;
-  if (Math.abs(east) < 1e-12 && Math.abs(north) < 1e-12) return 0;
-  return (Math.round((Math.atan2(east, north) * 180) / Math.PI) + 360) % 360;
-}
-
-function distanceMeters(
-  lon1: number,
-  lat1: number,
-  lon2: number,
-  lat2: number,
-): number {
-  const east =
-    (lon2 - lon1) *
-    METERS_PER_DEG_LAT *
-    Math.cos((((lat1 + lat2) * 0.5) * Math.PI) / 180);
-  const north = (lat2 - lat1) * METERS_PER_DEG_LAT;
-  return Math.hypot(east, north);
-}
-
-function buildFleetRows(bus: SimBusTrip, startMs: number): PlaybackPoint[] {
-  const n = bus.rx.length;
-  const byMx = new Map<number, PlaybackPoint>();
-
-  for (let i = 0; i < n; i++) {
-    const rx = bus.rx[i];
-    const mx = bus.mx[i];
-    const flg = bus.flg[i] ?? 0;
-    const isRepeat = (flg & SIM_FLAG_REPEAT) !== 0;
-
-    const existing = byMx.get(mx);
-    if (existing) {
-      if (isRepeat || rx > (existing.receivedSecond ?? existing.second)) {
-        existing.repeatSecond = rx;
-      }
+  const byId = new Map<string, PlaybackPoint>();
+  for (const [i, packet] of bus.packets.entries()) {
+    const obs = packet.observation;
+    const repeated = byId.get(obs.observation_id);
+    if (repeated) {
+      repeated.repeatSecond ??= bus.rx[i];
       continue;
     }
-
-    const row: PlaybackPoint = {
-      second: mx,
-      vehicle_id: bus.vehicle_id,
-      timestamp: isoAt(startMs, mx),
-      latitude: bus.lat[i],
-      longitude: bus.lon[i],
-      speed_kmh: bus.spd[i],
-      course: Math.round(bus.hdg[i]) % 360,
-    };
-    if (rx !== mx) {
-      row.receivedSecond = rx;
-    }
-    byMx.set(mx, row);
-  }
-
-  return Array.from(byMx.values()).sort((a, b) => a.second - b.second);
-}
-
-function buildTruthRows(bus: SimBusTrip, startMs: number): PlaybackPoint[] {
-  const qa = bus.qa_truth;
-  if (!qa || qa.t.length === 0) return [];
-
-  const rows: PlaybackPoint[] = [];
-  let course = 0;
-  for (let i = 0; i < qa.t.length; i++) {
-    const t = qa.t[i];
-    const lon = qa.lon[i];
-    const lat = qa.lat[i];
-    let speedKmh = 0;
-    if (i > 0) {
-      const dt = t - qa.t[i - 1];
-      if (dt > 0) {
-        const d = distanceMeters(qa.lon[i - 1], qa.lat[i - 1], lon, lat);
-        speedKmh = +((d * 3.6) / dt).toFixed(1);
-        if (d > 0.2) {
-          course = headingBetween(qa.lon[i - 1], qa.lat[i - 1], lon, lat);
-        }
-      }
-    } else if (qa.t.length > 1) {
-      course = headingBetween(lon, lat, qa.lon[1], qa.lat[1]);
-    }
-    rows.push({
-      second: t,
-      vehicle_id: bus.vehicle_id,
-      timestamp: isoAt(startMs, t),
-      latitude: lat,
-      longitude: lon,
-      speed_kmh: speedKmh,
-      course,
+    byId.set(obs.observation_id, {
+      second: bus.mx[i], receivedSecond: bus.rx[i], observationId: obs.observation_id,
+      timestamp: obs.measured_at, accuracyM: obs.accuracy_m, vehicle_id: obs.vehicle_id,
+      latitude: obs.position[1], longitude: obs.position[0],
+      speed_kmh: obs.speed_kmh ?? 0, course: obs.heading_deg ?? 0,
     });
   }
+  const rows = [...byId.values()].sort((a, b) => a.second - b.second);
+  rowsCache.set(bus, rows);
   return rows;
 }
 
-export function sampleSimBusPose(
-  bus: SimBusTrip,
-  second: number,
-  smooth = true,
-): SimBusPose | null {
-  if (!bus.rx.length) return null;
-
-  const index = getBusIndex(bus);
-  const { uMx, uRx, uOrigIdx, lastRx } = index;
-  if (!uMx.length) return null;
-
-  // Find freshest chronological fix whose packet has already arrived (rx <= second).
-  let k = upperBound(uMx, second) - 1;
-  while (k >= 0 && uRx[k] > second) {
-    k--;
+function tripsByVehicle(bundle: SimBundle) {
+  const cached = byVehicleCache.get(bundle);
+  if (cached) return cached;
+  const grouped = new Map<string, SimBusTrip[]>();
+  for (const trip of bundle.buses) {
+    const trips = grouped.get(trip.vehicle_id) ?? [];
+    trips.push(trip);
+    grouped.set(trip.vehicle_id, trips);
   }
-  if (k < 0) return null;
-
-  const a = uOrigIdx[k];
-  const mxA = bus.mx[a];
-  const rxA = bus.rx[a];
-  const flgA = bus.flg[a] ?? 0;
-  const accRawA = bus.acc[a];
-  const accA = accRawA !== undefined && accRawA >= 0 ? accRawA : null;
-  const active = second <= lastRx + ACTIVE_TAIL_S;
-
-  // Exact timestamp hit on an observed sample.
-  if (Math.abs(second - mxA) < 1e-6) {
-    return {
-      lon: bus.lon[a],
-      lat: bus.lat[a],
-      speedKmh: bus.spd[a],
-      headingDeg: ((bus.hdg[a] % 360) + 360) % 360,
-      accuracyM: accA,
-      flags: flgA,
-      quality: "observed",
-      active,
-    };
-  }
-
-  // Smooth interpolation between consecutive timely samples only when dt <= 15s.
-  if (smooth && (flgA & SIM_FLAG_OUTLIER) === 0 && k + 1 < uMx.length) {
-    const b = uOrigIdx[k + 1];
-    const mxB = bus.mx[b];
-    const rxB = bus.rx[b];
-    const flgB = bus.flg[b] ?? 0;
-    const dt = mxB - mxA;
-    const nextIsTimelyOrReceived = rxB <= second || rxB - mxB <= 1.0;
-
-    if (
-      dt > 0 &&
-      dt <= MAX_INTERP_GAP_S &&
-      second >= mxA &&
-      second <= mxB &&
-      rxA <= second &&
-      nextIsTimelyOrReceived &&
-      (flgB & SIM_FLAG_OUTLIER) === 0
-    ) {
-      const t = (second - mxA) / dt;
-      const hdgA = bus.hdg[a];
-      const hdgB = bus.hdg[b];
-      const deltaHdg = ((hdgB - hdgA + 540) % 360) - 180;
-      const accRawB = bus.acc[b];
-      const accB = accRawB !== undefined && accRawB >= 0 ? accRawB : null;
-      const accuracyM =
-        accA !== null && accB !== null ? accA + (accB - accA) * t : accA;
-
-      return {
-        lon: bus.lon[a] + (bus.lon[b] - bus.lon[a]) * t,
-        lat: bus.lat[a] + (bus.lat[b] - bus.lat[a]) * t,
-        speedKmh: bus.spd[a] + (bus.spd[b] - bus.spd[a]) * t,
-        headingDeg: (hdgA + deltaHdg * t + 360) % 360,
-        accuracyM: accuracyM !== null ? +accuracyM.toFixed(1) : null,
-        flags: flgA | (t >= 0.5 ? flgB : 0),
-        quality: "estimated",
-        active,
-      };
-    }
-  }
-
-  const age = second - mxA;
-  return {
-    lon: bus.lon[a],
-    lat: bus.lat[a],
-    speedKmh: bus.spd[a],
-    headingDeg: ((bus.hdg[a] % 360) + 360) % 360,
-    accuracyM: accA,
-    flags: flgA,
-    quality: age > MAX_INTERP_GAP_S ? "unknown" : "observed",
-    active,
-  };
+  for (const trips of grouped.values()) trips.sort((a, b) => a.start_s - b.start_s);
+  byVehicleCache.set(bundle, grouped);
+  return grouped;
 }
 
-export function simBundleToSessionData(bundle: SimBundle): SimSessionData {
+export function activeSimTrips(bundle: SimBundle, second: number) {
+  const active = new Map<string, SimBusTrip>();
+  for (const [id, trips] of tripsByVehicle(bundle)) {
+    const trip = trips.findLast((t) => (t.rx[0] ?? t.start_s) <= second) ?? trips[0];
+    active.set(id, trip);
+  }
+  return active;
+}
+
+export function simBundleToSessionData(bundle: SimBundle) {
   const start = Date.parse(bundle.meta.start_at);
-  const end = start + Math.round(bundle.meta.duration_s * 1000);
-
   const fleet: Fleet = {};
-  const truth: Fleet = {};
-
-  for (const bus of bundle.buses) {
-    busStartMsCache.set(bus, start);
-    fleet[bus.vehicle_id] = buildFleetRows(bus, start);
-    truth[bus.vehicle_id] = buildTruthRows(bus, start);
+  for (const [id, trips] of tripsByVehicle(bundle)) {
+    fleet[id] = trips.flatMap(simTripRows).sort((a, b) => a.second - b.second);
   }
-
-  const scenario: Scenario = {
-    count: bundle.meta.vehicles,
-    route: bundle.routes[0]?.route_id ?? "12",
-    schedule: "weekday",
-    start: formatSurgutHHMM(bundle.meta.start_at),
-    seed: bundle.meta.seed,
-    rate: 15,
-    threshold: 150,
-    events: [],
+  const modelStart = new Date(start + 5 * 3600 * 1000).toISOString();
+  const scenario = bundle.settings ?? {
+    ...defaultScenario,
+    vehicles: bundle.meta.vehicles, trips: bundle.meta.trips,
+    route: bundle.id === "import" ? bundle.routes[0].route_id : "mixed",
+    date: modelStart.slice(0, 10), start: modelStart.slice(11, 16),
+    threshold: bundle.meta.threshold_m, seed: bundle.meta.seed,
+    sample_interval_s: bundle.meta.sample_interval_s,
   };
+  const initialSelected = bundle.id !== "local" && bundle.id !== "import" && fleet["bus-02"]
+    ? "bus-02" : Object.keys(fleet)[0] ?? "";
+  const first = bundle.deliveries[0];
+  const initialCursor = bundle.id === "local"
+    ? Math.min(bundle.meta.duration_s, first ? (Date.parse(first.received_at) - start) / 1000 + MAX_INTERP_GAP_S : 0)
+    : bundle.id === "surgut-100"
+      ? Math.min(bundle.meta.duration_s, bundle.meta.peak_at_s + MAX_INTERP_GAP_S + 30)
+      : bundle.meta.first_event_s || bundle.meta.peak_at_s;
+  return { scenario, fleet, start, initialSelected, initialCursor };
+}
 
-  const preferredSelected =
-    bundle.id === "surgut-showcase" &&
-    bundle.buses.some((b) => b.vehicle_id === "bus-02")
-      ? "bus-02"
-      : (bundle.buses[0]?.vehicle_id ?? "");
+export function truthRows(truth: SimTruth | null, trip: SimBusTrip | undefined, startMs: number) {
+  const run = truth?.ground_truth.find((item) => item.trip_id === trip?.trip_id);
+  return run?.positions.map(({ model_at, position }): PlaybackPoint => ({
+    second: (Date.parse(model_at) - startMs) / 1000,
+    vehicle_id: trip!.vehicle_id,
+    timestamp: model_at,
+    longitude: position[0], latitude: position[1],
+    speed_kmh: 0, course: 0,
+  }));
+}
 
-  const initialCursor =
-    bundle.meta.first_event_s > 0
-      ? bundle.meta.first_event_s
-      : bundle.meta.peak_at_s;
+export function upperBound(values: ArrayLike<number>, target: number): number {
+  let low = 0;
+  let high = values.length;
+  while (low < high) {
+    const mid = (low + high) >>> 1;
+    if (values[mid] <= target) low = mid + 1;
+    else high = mid;
+  }
+  return low;
+}
 
-  const selectedBus = bundle.buses.find(
-    (b) => b.vehicle_id === preferredSelected,
-  );
-  const initialPose = selectedBus
-    ? sampleSimBusPose(selectedBus, initialCursor, true)
-    : null;
-  const initialFocus: Coordinate = initialPose
-    ? [initialPose.lon, initialPose.lat]
-    : [bundle.center[0], bundle.center[1]];
+const chronoCache = new WeakMap<SimBusTrip, { times: number[]; indices: number[] }>();
+export function sampleBracket(bus: SimBusTrip, second: number, availableAt: number) {
+  let index = chronoCache.get(bus);
+  if (!index) {
+    const indices = bus.mx.map((_, i) => i)
+      .filter((i) => !(bus.flg[i] & SIM_FLAG_REPEAT))
+      .sort((a, b) => bus.mx[a] - bus.mx[b]);
+    index = { indices, times: indices.map((i) => bus.mx[i]) };
+    chronoCache.set(bus, index);
+  }
+  let position = upperBound(index.times, second) - 1;
+  while (position >= 0 && bus.rx[index.indices[position]] > availableAt) position--;
+  if (position < 0) return null;
+  const left = index.indices[position];
+  const next = index.indices[position + 1];
+  const right = next !== undefined && bus.rx[next] <= availableAt &&
+    bus.mx[next] > bus.mx[left] && bus.mx[next] - bus.mx[left] <= MAX_INTERP_GAP_S ? next : null;
+  return { left, right };
+}
 
+export function sampleSimBusPose(bus: SimBusTrip, second: number, smooth = true, availableAt = second): SimBusPose | null {
+  const bracket = sampleBracket(bus, second, availableAt);
+  if (!bracket) return null;
+  const { left, right } = bracket;
+  const pose: SimBusPose = {
+    lon: bus.lon[left], lat: bus.lat[left], speedKmh: bus.spd[left],
+    headingDeg: bus.hdg[left] ?? 0, accuracyM: bus.acc[left], flags: bus.flg[left],
+    quality: second - bus.mx[left] >= MAX_INTERP_GAP_S ? "unknown" : "observed",
+    active: second <= bus.end_s + MAX_INTERP_GAP_S,
+  };
+  if (!smooth || right === null || second === bus.mx[left] ||
+      ((bus.flg[left] | bus.flg[right]) & SIM_FLAG_OUTLIER)) return pose;
+  const t = (second - bus.mx[left]) / (bus.mx[right] - bus.mx[left]);
+  const heading = bus.hdg[right] ?? pose.headingDeg;
   return {
-    scenario,
-    fleet,
-    truth,
-    start,
-    end,
-    initialSelected: preferredSelected,
-    initialCursor,
-    initialFocus,
+    ...pose,
+    lon: pose.lon + t * (bus.lon[right] - pose.lon),
+    lat: pose.lat + t * (bus.lat[right] - pose.lat),
+    speedKmh: pose.speedKmh + t * (bus.spd[right] - pose.speedKmh),
+    headingDeg: (pose.headingDeg + (((heading - pose.headingDeg + 540) % 360) - 180) * t + 360) % 360,
+    quality: "estimated",
   };
 }
 
-function resolveBusStartMs(bus: SimBusTrip, startAtIso?: string): number {
-  if (startAtIso) {
-    const parsed = Date.parse(startAtIso);
-    if (Number.isFinite(parsed)) return parsed;
-  }
-  const cached = busStartMsCache.get(bus);
-  if (cached !== undefined) return cached;
-  return Date.parse(DEFAULT_SURGUT_START_ISO);
-}
+export function simBusToReport(bus: SimBusTrip, cursor: number): Report {
+  const startMs = busStartMsCache.get(bus)!;
+  const iso = (second: number) => new Date(startMs + second * 1000).toISOString();
+  const detected: Detected[] = bus.math.deviations
+    .filter((event) => event.available_s <= cursor && event.track.length > 0)
+    .map((event) => ({
+      kind: "deviation",
+      from: iso(event.start_s), to: iso(event.end_s), distance: event.max_distance_m,
+      position: event.track[Math.floor(event.track.length / 2)], track: event.track,
+    }));
 
-export function simBusToReport(
-  bus: SimBusTrip,
-  cursorSeconds: number,
-  startAtIso?: string,
-): Report {
-  const startMs = resolveBusStartMs(bus, startAtIso);
-  const cursorMs = startMs + cursorSeconds * 1000;
-  const detected: Detected[] = [];
-
-  // 1. Confirmed MATH route deviations filtered strictly up to cursorSeconds (never qa_truth).
-  const math = bus.math;
-  if (math) {
-    for (const dev of math.deviations) {
-      if (dev.start_s > cursorSeconds) continue;
-      const clampedEnd = Math.min(dev.end_s, cursorSeconds);
-      let track = dev.track;
-      if (clampedEnd < dev.end_s && dev.track.length > 1) {
-        const span = Math.max(1, dev.end_s - dev.start_s);
-        const fraction = Math.max(0, Math.min(1, (clampedEnd - dev.start_s) / span));
-        const keep = Math.max(1, Math.ceil(dev.track.length * fraction));
-        track = dev.track.slice(0, keep);
+  let delay: Detected | undefined;
+  for (let i = 0; i < upperBound(bus.rx, cursor); i++) {
+    const packet = bus.packets[i];
+    const { position, measured_at } = packet.observation;
+    const flags = bus.flg[i];
+    if (flags & SIM_FLAG_REPEAT) {
+      detected.push({ kind: "delivery_repeat", from: packet.received_at, to: packet.received_at, position, distance: 0, track: [] });
+      continue;
+    }
+    if (flags & SIM_FLAG_OUTLIER) {
+      detected.push({ kind: "outlier", from: measured_at, to: measured_at, position, distance: 0, track: [position] });
+    }
+    if (flags & SIM_FLAG_DELAYED) {
+      if (delay) delay.to = packet.received_at;
+      else {
+        delay = { kind: "delivery_delay", from: measured_at, to: packet.received_at, position, distance: 0, track: [] };
+        detected.push(delay);
       }
-      const peakPos: Coordinate =
-        track[Math.floor(track.length / 2)] ?? track[0] ?? [0, 0];
-      detected.push({
-        kind: "deviation",
-        from: isoAt(startMs, dev.start_s),
-        to: isoAt(startMs, clampedEnd),
-        distance: Math.round(dev.max_distance_m),
-        position: peakPos,
-        track,
-      });
-    }
-  }
-
-  // 2. Observable telemetry/delivery anomalies up to cursorSeconds (strictly rx <= cursorSeconds).
-  const n = bus.rx.length;
-  const receivedCount = upperBound(bus.rx, cursorSeconds);
-
-  let delayRunStart: number | null = null;
-  let delayRunEnd = 0;
-  let delayRunPos: Coordinate = [0, 0];
-  const flushDelayRun = () => {
-    if (delayRunStart === null) return;
-    detected.push({
-      kind: "delivery_delay",
-      from: isoAt(startMs, delayRunStart),
-      to: isoAt(startMs, delayRunEnd),
-      distance: 0,
-      position: delayRunPos,
-      track: [],
-    });
-    delayRunStart = null;
-  };
-
-  const chronReceived: { mx: number; lon: number; lat: number }[] = [];
-  for (let i = 0; i < receivedCount; i++) {
-    const flg = bus.flg[i] ?? 0;
-    const rx = bus.rx[i];
-    const mx = bus.mx[i];
-    const pos: Coordinate = [bus.lon[i], bus.lat[i]];
-
-    if (flg & SIM_FLAG_OUTLIER) {
-      detected.push({
-        kind: "outlier",
-        from: isoAt(startMs, mx),
-        to: isoAt(startMs, mx),
-        distance: 0,
-        position: pos,
-        track: [pos],
-      });
-    }
-
-    if (flg & SIM_FLAG_REPEAT) {
-      detected.push({
-        kind: "delivery_repeat",
-        from: isoAt(startMs, rx),
-        to: isoAt(startMs, rx),
-        distance: 0,
-        position: pos,
-        track: [],
-      });
     } else {
-      chronReceived.push({ mx, lon: bus.lon[i], lat: bus.lat[i] });
-    }
-
-    if (flg & SIM_FLAG_DELAYED) {
-      if (delayRunStart === null) {
-        delayRunStart = mx;
-        delayRunPos = pos;
-      }
-      delayRunEnd = rx;
-    } else {
-      flushDelayRun();
+      delay = undefined;
     }
   }
-  flushDelayRun();
-
-  // Detect observable GPS gaps (>30s between consecutive measured fixes received so far).
-  chronReceived.sort((a, b) => a.mx - b.mx);
-  for (let i = 1; i < chronReceived.length; i++) {
-    const prev = chronReceived[i - 1];
-    const curr = chronReceived[i];
-    if (curr.mx - prev.mx > GPS_LOSS_GAP_S) {
-      detected.push({
-        kind: "gps",
-        from: isoAt(startMs, prev.mx),
-        to: isoAt(startMs, curr.mx),
-        distance: 0,
-        position: [prev.lon, prev.lat],
-        track: [],
-      });
+  const received = simTripRows(bus).filter((row) => row.receivedSecond! <= cursor);
+  for (let i = 1; i < received.length; i++) {
+    const a = received[i - 1];
+    const b = received[i];
+    if (b.second - a.second > MAX_INTERP_GAP_S) {
+      detected.push({ kind: "gps", from: a.timestamp, to: b.timestamp, position: [a.longitude, a.latitude], distance: 0, track: [] });
     }
   }
-
-  // 3. MATH stop rows filtered up to cursorSeconds.
-  const stops: StopRow[] = (math?.stops ?? []).map((stop) => {
-    const plannedMs = Date.parse(stop.planned_at);
-    const actualMs = stop.actual_at ? Date.parse(stop.actual_at) : null;
-    const revealed = actualMs !== null && actualMs <= cursorMs;
-    const delta =
-      revealed && actualMs !== null && Number.isFinite(plannedMs)
-        ? Math.round((actualMs - plannedMs) / 1000)
-        : null;
+  const last = received.at(-1);
+  if (last && cursor < bus.end_s && cursor - last.second > MAX_INTERP_GAP_S) {
+    detected.push({ kind: "gps", from: last.timestamp, to: iso(cursor), position: [last.longitude, last.latitude], distance: 0, track: [] });
+  }
+  const stops = bus.math.stops.map((stop) => {
+    const actual = stop.available_s <= cursor ? stop.actual_at : null;
     return {
-      name: stop.name,
-      position: stop.position,
-      planned: stop.planned_at,
-      actual: revealed ? stop.actual_at : null,
-      delta,
+      name: stop.name, position: stop.position, planned: stop.planned_at, actual,
+      delta: actual ? Math.round((Date.parse(actual) - Date.parse(stop.planned_at)) / 1000) : null,
     };
   });
-
-  // 4. Progressive reasons & verdict from MATH without leaking future events.
-  const lastRx = n > 0 ? bus.rx[n - 1] : 0;
-  let passed = true;
-  let reasons: string[] = [];
-
-  if (math) {
-    if (cursorSeconds >= lastRx) {
-      passed = math.verdict === "pass";
-      reasons = [...math.reasons];
-    } else {
-      const visitedSoFar = stops.filter((s) => s.actual !== null).length;
-      const missedPassed = math.stops.filter(
-        (s) => s.status === "missed" && Date.parse(s.planned_at) <= cursorMs,
-      ).length;
-      const devsSoFar = detected.filter((d) => d.kind === "deviation").length;
-      const gapsSoFar = detected.filter((d) => d.kind === "gps").length;
-
-      reasons.push(
-        `Подтверждены ${visitedSoFar} из ${stops.length} плановых посещений.`,
-      );
-      if (missedPassed > 0) {
-        passed = false;
-        reasons.push(`Подтверждён пропуск остановок: ${missedPassed}.`);
-      }
-      if (devsSoFar > 0) {
-        reasons.push("Подтверждённые сходы отражены в списке событий рейса.");
-      }
-      if (gapsSoFar > 0) {
-        reasons.push("Часть маршрута не удалось проверить из-за разрыва GPS.");
-      }
-    }
-  } else {
-    if (detected.some((d) => d.kind === "gps")) {
-      reasons.push("Зафиксирован разрыв GPS-сигнала.");
-    }
-    if (detected.some((d) => d.kind === "delivery_delay")) {
-      reasons.push("Зафиксирована задержка доставки телеметрии.");
-    }
-  }
-
-  detected.sort((a, b) => Date.parse(a.from) - Date.parse(b.from));
-
+  const complete = cursor >= bus.end_s;
   return {
-    stops,
-    detected,
-    passed,
-    reasons,
+    stops, detected: detected.sort((a, b) => Date.parse(a.from) - Date.parse(b.from)),
+    passed: complete && bus.math.verdict === "pass",
+    reasons: complete ? bus.math.reasons : [`Подтверждены ${stops.filter((s) => s.actual).length} из ${stops.length} посещений.`],
+    rulesRevision: bus.math.rules_revision,
+    dataQuality: complete ? bus.math.data_quality : undefined,
   };
+}
+
+export function currentDeparture(bus: SimBusTrip, cursor: number, availableAt = cursor) {
+  const samples = simTripRows(bus);
+  let last: PlaybackPoint | undefined;
+  const outside: PlaybackPoint[] = [];
+  let lo = 0, hi = samples.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1;
+    if (samples[mid].second <= cursor) lo = mid + 1;
+    else hi = mid;
+  }
+  for (let i = lo - 1; i >= 0; i--) {
+    const point = samples[i];
+    if (point.receivedSecond! > availableAt) continue;
+    if ((last?.second ?? cursor) - point.second > MAX_INTERP_GAP_S ||
+        !point.observationId || !(bus.math.outside[point.observationId] > 0)) break;
+    outside.push(point);
+    last = point;
+  }
+  const latest = outside[0];
+  return latest && outside.length >= 2 && latest.second - last!.second >= 10
+    ? outside.reverse() : [];
+}
+
+export function tripPosition(bus: SimBusTrip | undefined, cursor: number): Coordinate | undefined {
+  const index = bus ? upperBound(bus.rx, cursor) - 1 : -1;
+  return bus && index >= 0 ? bus.packets[index].observation.position : undefined;
 }

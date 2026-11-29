@@ -945,6 +945,7 @@ td .pill {
   margin-top: 5px;
 }
 .dialog {
+  pointer-events: auto;
   border-radius: 23px;
   width: min(440px, calc(100% - 28px));
   max-height: 90svh;
@@ -2012,7 +2013,7 @@ td .pill {
   border-radius: 30px;
   flex-shrink: 0;
 }
-.pill-switch button {
+.pill-switch > :is(button, a) {
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -2032,14 +2033,14 @@ td .pill {
     box-shadow 240ms var(--spring),
     transform 180ms var(--spring);
 }
-.pill-switch button:hover:not(:disabled) {
+.pill-switch > :is(button, a):hover:not(:disabled) {
   color: var(--ink);
   background: rgba(22, 35, 48, 0.06);
 }
-.pill-switch button:active:not(:disabled) {
+.pill-switch > :is(button, a):active:not(:disabled) {
   transform: scale(0.96);
 }
-.pill-switch button[aria-pressed="true"] {
+.pill-switch > :is([aria-pressed="true"], [aria-current="true"]) {
   background: var(--blue);
   color: #ffffff;
   font-weight: 640;
@@ -3094,3 +3095,51 @@ td .pill {
 :root[data-atmosphere="night"] .maplibregl-ctrl-attrib a {
   color: var(--ink);
 }
+
+.sim-wide { grid-column: 1 / -1; }
+.sim-panel .dialog-field, .event-editor .dialog-field { min-width: 0; }
+.sim-panel .config, .event-editor .config {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 9px 12px;
+  margin-bottom: 8px;
+}
+.sim-panel .config label, .event-editor .config label {
+  grid-template-columns: minmax(0, 1fr);
+  align-content: start;
+  align-items: start;
+  gap: 4px;
+  margin: 0;
+  font-size: 12px;
+}
+.sim-panel .dialog-field input, .sim-panel .dialog-field select,
+.event-editor .dialog-field input, .event-editor .dialog-field select { width: 100%; min-width: 0; }
+.sim-details { margin-top: 12px; border-block: 1px solid var(--line); padding: 10px 0; }
+.sim-details summary { cursor: pointer; font-weight: 650; font-size: 13px; }
+.sim-details[open] summary { margin-bottom: 10px; }
+.sim-checkbox { display: flex; align-items: center; gap: 8px; min-height: 32px; }
+.sim-panel .scenario-summary { text-align: left; }
+.sim-panel .scenario-row { grid-template-columns: minmax(0, 1fr) auto auto; }
+.sim-panel .exports { gap: 8px; flex-wrap: wrap; }
+.sim-panel .exports .full { flex-basis: 100%; }
+.model-axis { margin: 10px 0; }
+.trip-tolerance { margin: 5px 0 12px; font-size: 12px; }
+.replay-key { grid-column: 1 / -1; display: grid; gap: 5px; font-size: 12px; width: 100%; }
+.replay-key input { width: 100%; min-width: 0; font-size: 11px; }
+.initial-run-error { position: absolute; top: calc(var(--header-height) + 45px); left: 50%; transform: translateX(-50%); padding: 14px 18px; max-width: calc(100% - 32px); }
+.bus-status-pill.neutral { color: var(--muted); background: var(--glass-panel); }
+
+.map-credit {
+  position: absolute;
+  left: 9px;
+  bottom: 5px;
+  z-index: 1;
+  display: flex;
+  gap: 8px;
+  padding: 3px 6px;
+  border-radius: 4px;
+  background: var(--glass-panel);
+  color: var(--muted);
+  font-size: 10px;
+  line-height: 1.25;
+}
+.map-credit a:hover { text-decoration: underline; }

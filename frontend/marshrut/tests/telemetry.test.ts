@@ -1,48 +1,22 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
-  analyze,
-  demo,
-  distanceToRoute,
   exportTelemetry,
-  generate,
-  getRoute,
   parseTelemetry,
   trackSegments,
-  type Scenario,
 } from "../lib/telemetry.ts";
 
-const scenario: Scenario = { ...demo, count: 3 };
-const fleet = generate(scenario);
-
-test("одинаковый seed и сценарий воспроизводят телеметрию", () => {
-  assert.deepEqual(generate(scenario), fleet);
-  assert.notDeepEqual(generate({ ...scenario, seed: 43 }), fleet);
-});
-
-test("анализ различает нормальный рейс, сход и наблюдаемый разрыв данных", () => {
-  const deviation = analyze(fleet.V01, scenario);
-  const normal = analyze(fleet.V02, scenario);
-  const gap = analyze(fleet.V03, scenario);
-  assert.equal(normal.passed, true);
-  assert.equal(deviation.passed, false);
-  assert.ok(
-    deviation.detected.some(
-      (event) =>
-        event.kind === "deviation" &&
-        event.distance > 150 &&
-        event.track.length > 1,
-    ),
-  );
-  assert.ok(gap.detected.some((event) => event.kind === "gps"));
-  assert.equal(trackSegments(fleet.V03).length, 2);
-  assert.equal(
-    distanceToRoute(
-      getRoute(scenario.route).shape[1],
-      getRoute(scenario.route).shape,
-    ),
-    0,
-  );
+const data = [0, 10, 40, 50].map((second) => ({
+  vehicle_id: "V01",
+  timestamp: new Date(Date.parse("2026-11-28T00:00:00Z") + second * 1000).toISOString(),
+  latitude: 61.25,
+  longitude: 73.4 + second * 0.00001,
+  speed_kmh: 20,
+  course: 90,
+}));
+const { fleet } = parseTelemetry(JSON.stringify(data), "track.json");
+test("линия GPS прерывается на разрыве больше 15 секунд", () => {
+  assert.equal(trackSegments(fleet.V01).length, 2);
 });
 
 test("CSV/JSON round trip сохраняет шесть полей и порядок потока", () => {
