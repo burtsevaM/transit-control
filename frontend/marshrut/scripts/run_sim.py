@@ -26,7 +26,9 @@ from backend.simulation.fleet import (
 )
 
 SCHEMA = "marshrut-sim-v2"
-CACHE_REVISION = 5
+CACHE_REVISION = 6
+MAX_VEHICLES = 200
+MAX_TRIPS = 400
 SURGUT_TZ = timezone(timedelta(hours=5))
 CENTER = [73.4384, 61.2545]
 ROUTES = {
@@ -38,6 +40,20 @@ META = json.loads(SURGUT_META.read_text(encoding="utf-8"))
 ALTERNATIVES = {
     "museum": ("surgut-10-forward", "detour_leg10_road_ids", {"leg_index": 10}),
     "gazprom": ("surgut-10-forward", "bypass_gazprom_leg11_12_road_ids", {"leg_index": 11, "end_leg_index": 12}),
+}
+ALTERNATIVE_LABELS = {
+    "museum": "Объезд у Музейного центра",
+    "gazprom": "Минуя остановку «Газпром»",
+}
+ROUTE_STARTS = {
+    "mixed": ["surgut-10-forward", "surgut-demo-loop"],
+    "route-10": ["surgut-10-forward"],
+    "route-2": ["surgut-demo-loop"],
+}
+RETURN_LEGS = {
+    "surgut-10-forward": "surgut-10-return",
+    "surgut-10-return": "surgut-10-forward",
+    "surgut-demo-loop": "surgut-demo-loop",
 }
 DEFAULT_THRESHOLD = 150
 
@@ -86,12 +102,30 @@ def shift_start(request: dict, date: str, clock: str) -> None:
             event[name] = (instant(event[name]) + delta).isoformat()
 
 
-def choose_routes(request: dict, family: str) -> None:
+def route_catalog() -> dict:
     example = generate_surgut_fleet(vehicles=2, trips=4)
-    forward, loop, reverse, _ = example["plans"]
-    chain = {"route-10": [forward, reverse], "route-2": [loop]}.get(family)
-    if chain is None:
-        raise ValueError("Выбери маршрут Сургута")
+    routes = []
+    for plan in example["plans"][:3]:
+        route = plan["route_id"]
+        number_label, title, _ = ROUTES[route]
+        routes.append({
+            "route_id": route, "number": number_label, "label": title,
+            "next_route_id": RETURN_LEGS[route],
+            "stops": [{"stop_id": stop["stop_id"], "name": stop["name"]} for stop in plan["stops"]],
+        })
+    return {
+        "engine": example["config"]["inputs"]["simulator"], "routes": routes,
+        "default_routes": ROUTE_STARTS["mixed"],
+        "max_vehicles": MAX_VEHICLES, "max_trips": MAX_TRIPS,
+        "alternatives": [{"id": id_, "route_id": route, "label": ALTERNATIVE_LABELS[id_]}
+                         for id_, (route, _, _) in ALTERNATIVES.items()],
+        "roads": [road["road_id"] for road in example["cartography"]["roads"]],
+    }
+
+
+def choose_routes(request: dict, route_starts: list[str]) -> None:
+    example = generate_surgut_fleet(vehicles=2, trips=4)
+    templates = {plan["route_id"]: plan for plan in example["plans"][:3]}
 
     config = request["config"]
     original_plans = request["plans"]
@@ -105,7 +139,8 @@ def choose_routes(request: dict, family: str) -> None:
     plans, placements = [], []
     for index, previous_plan in enumerate(original_plans):
         bus, turn = index % config["vehicle_count"], index // config["vehicle_count"]
-        plan = deepcopy(chain[turn % len(chain)])
+        initial = route_starts[bus % len(route_starts)]
+        plan = deepcopy(templates[RETURN_LEGS[initial] if turn % 2 else initial])
         source_trip = plan["trip_id"]
         plan["trip_id"] = previous_plan["trip_id"]
         release = instant(previous_plan["stops"][0]["arrival_at"])
@@ -120,7 +155,7 @@ def choose_routes(request: dict, family: str) -> None:
         plans.append(plan)
         placements.extend(item | {"trip_id": plan["trip_id"]} for item in placements_by_template[source_trip])
     request["plans"] = plans
-    config["inputs"]["trip_plan"] += "-" + family
+    config["inputs"]["trip_plan"] += "+" + "+".join(route_starts)
     for event in config["scenario"]:
         if event["kind"] == "stop_placement":
             event["parameters"]["placements"] = placements
@@ -128,8 +163,8 @@ def choose_routes(request: dict, family: str) -> None:
 
 
 def fleet_input(settings: dict) -> dict:
-    vehicles = number(settings["vehicles"], "Автобусы", 1, 120, integer=True)
-    trips = number(settings["trips"], "Рейсы", vehicles, 240, integer=True)
+    vehicles = number(settings["vehicles"], "Автобусы", 1, MAX_VEHICLES, integer=True)
+    trips = number(settings["trips"], "Рейсы", vehicles, MAX_TRIPS, integer=True)
     fleet = {
         "vehicles": vehicles,
         "trips": trips,
@@ -138,13 +173,20 @@ def fleet_input(settings: dict) -> dict:
         "sample_interval_s": number(settings["sample_interval_s"], "Шаг телеметрии", 1, 600),
     }
     request = generate_surgut_fleet(**fleet)
-    if settings["route"] != "mixed":
-        choose_routes(request, settings["route"])
+    legacy = ROUTE_STARTS.get(settings.get("route", "mixed"), [])
+    routes = settings.get("routes", legacy[:vehicles])
+    if (not isinstance(routes, list) or not 1 <= len(routes) <= min(len(ROUTES), vehicles)
+            or any(not isinstance(route, str) or route not in ROUTES for route in routes)
+            or len(set(routes)) != len(routes)):
+        raise ValueError("Выбери направления выпуска и выдели хотя бы один автобус на каждое")
+    if routes != ROUTE_STARTS["mixed"]:
+        choose_routes(request, routes)
 
     shift_start(request, settings["date"], settings["start"])
     config = request["config"]
     start = instant(config["model_start_at"])
-    profile_end = (datetime.combine(start.date() + timedelta(days=2), datetime.min.time(), start.tzinfo)).isoformat()
+    last_stop = max(instant(plan["stops"][-1]["departure_at"]) for plan in request["plans"])
+    profile_end = (last_stop + timedelta(days=1)).isoformat()
 
     for name in ("motion_profile", "telemetry_profile"):
         values = settings.get(name, {})
@@ -166,17 +208,23 @@ def fleet_input(settings: dict) -> dict:
         vehicle = number(event["vehicle"], "Номер автобуса", 0 if kind == "traffic" else 1, vehicles, integer=True)
         begin = number(event["second"], "Начало события", 0, 2 * 86400)
         duration = number(event["duration"], "Длительность события", 0.001, 86400)
-        if kind in {"route_deviation", "shortcut", "stop_pass_through", "departure_offset"}:
-            variant = params.pop("alternative", None)
+        variant = params.pop("alternative", None)
+        ordinal = params.pop("trip_number", None)
+        if ordinal is not None or kind in {"route_deviation", "shortcut", "stop_pass_through", "departure_offset"}:
+            if not vehicle:
+                raise ValueError("Для события отдельного рейса выбери автобус")
             available = request["plans"][vehicle - 1::vehicles]
             if variant:
                 route, roads, legs = ALTERNATIVES[variant]
                 available = [plan for plan in available if plan["route_id"] == route]
                 params.update(legs, road_ids=META[roads])
-            ordinal = number(params.pop("trip_number", 1), "Номер рейса или подходящего рейса", 1, 240, integer=True)
+            ordinal = number(1 if ordinal is None else ordinal, "Номер рейса автобуса", 1, MAX_TRIPS, integer=True)
             if ordinal > len(available):
-                raise ValueError(f"Автобус {vehicle} не выполняет выбранный рейс с этим вариантом объезда")
-            params["trip_id"] = available[ordinal - 1]["trip_id"]
+                raise ValueError(f"У автобуса {vehicle} нет рейса с выбранным номером или объездом")
+            plan = available[ordinal - 1]
+            params["trip_id"] = plan["trip_id"]
+            if kind == "stop_pass_through":
+                number(params.get("stop_index"), "Индекс остановки", 1, len(plan["stops"]) - 1, integer=True)
         if kind == "traffic" and params.pop("shared_corridor", False):
             params["road_ids"] = META["shared_jam_road_ids"]
         config["scenario"].append({
@@ -459,6 +507,7 @@ def run(cache: Path, body: dict) -> str:
 
 if __name__ == "__main__":
     try:
-        print(json.dumps({"key": run(Path(sys.argv[1]), json.load(sys.stdin))}))
+        result = route_catalog() if sys.argv[1] == "--catalog" else {"key": run(Path(sys.argv[1]), json.load(sys.stdin))}
+        print(json.dumps(result, ensure_ascii=False))
     except (ValueError, KeyError, TypeError, OverflowError) as error:
         print(json.dumps({"error": str(error)}, ensure_ascii=False))

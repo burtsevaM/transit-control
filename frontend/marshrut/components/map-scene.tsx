@@ -26,11 +26,12 @@ import {
   maskDetailedBuildings,
 } from "./map-style";
 import {
-  addGpsLayers, altitudeToZoom, classifySimBusTone, compileRoutePath, createDroneChaseState,
+  addGpsLayers, altitudeToZoom, classifySimBusTone, compileRoutePath, createDroneChaseState, dampBearing,
   diagnostics, extractForwardPath, followCamera, resolveBusHeadwaySpacing,
   sampleSmoothSimBusPose, turnSignal, zoomToAltitude, type BusMotionCache, type CompiledRoutePath, type HeadwayAdjustableBus,
 } from "./map-motion";
 import { smoothPolyline } from "./road-infrastructure";
+import type { MapStop } from "./stops";
 import {
   SURGUT_ORIGIN,
   ThreeSurgutLayer,
@@ -85,6 +86,54 @@ function hasWebGL2(): boolean {
   } catch {
     return false;
   }
+}
+
+function addStopLayers(map: MapLibreMap) {
+  map.addSource("bus-stops", { type: "geojson", data: emptyCollection });
+  const canvas = document.createElement("canvas");
+  canvas.width = canvas.height = 56;
+  const ctx = canvas.getContext("2d")!;
+  ctx.beginPath();
+  ctx.roundRect(3, 3, 50, 50, 14);
+  ctx.fillStyle = "#245477";
+  ctx.fill();
+  ctx.strokeStyle = "#f2f8ff";
+  ctx.lineWidth = 3;
+  ctx.stroke();
+  ctx.beginPath();
+  ctx.roundRect(15, 12, 26, 27, 6);
+  ctx.fillStyle = "#fff";
+  ctx.fill();
+  ctx.fillRect(18, 37, 5, 7);
+  ctx.fillRect(33, 37, 5, 7);
+  ctx.fillStyle = "#245477";
+  ctx.fillRect(19, 17, 18, 10);
+  ctx.fillRect(19, 32, 4, 3);
+  ctx.fillRect(33, 32, 4, 3);
+  map.addImage("surgut-stop", ctx.getImageData(0, 0, 56, 56), { pixelRatio: 2 });
+  map.addLayer({
+    id: "selected-stop-ring", type: "circle", source: "bus-stops",
+    filter: ["==", ["get", "selected"], 1],
+    paint: { "circle-radius": 18, "circle-color": "#e2f0fd", "circle-opacity": 0.86,
+      "circle-stroke-width": 1.8, "circle-stroke-color": "#3380bb" },
+  });
+  map.addLayer({
+    id: "stop-symbols", type: "symbol", source: "bus-stops", minzoom: 13.8,
+    layout: {
+      "icon-image": "surgut-stop",
+      "icon-size": ["interpolate", ["linear"], ["zoom"], 14, 0.65, 19, 1.05],
+      "icon-padding": 3,
+      "symbol-sort-key": ["get", "priority"],
+      "text-field": ["step", ["zoom"], ["case", ["==", ["get", "selected"], 1], ["get", "label"], ""], 15.25, ["get", "label"]],
+      "text-font": ["Noto Sans Bold"],
+      "text-size": ["interpolate", ["linear"], ["zoom"], 14, 10, 19, 13],
+      "text-variable-anchor": ["top", "bottom", "left", "right"],
+      "text-radial-offset": 1.1,
+      "text-max-width": 14,
+      "text-optional": true,
+    },
+    paint: { "text-color": "#163450", "text-halo-color": "#f9fbff", "text-halo-width": 1.8 },
+  });
 }
 
 function addOverlayLayers(
@@ -152,29 +201,6 @@ function addOverlayLayers(
   });
 
   map.addLayer({
-    id: "route-stops",
-    type: "circle",
-    source: "telemetry",
-    filter: ["==", ["get", "kind"], "stop"],
-    paint: {
-      "circle-radius": [
-        "interpolate",
-        ["linear"],
-        ["zoom"],
-        12,
-        2.5,
-        16,
-        4.5,
-        19,
-        6,
-      ],
-      "circle-color": palette.stopFill,
-      "circle-stroke-width": 2,
-      "circle-stroke-color": palette.stopStroke,
-    },
-  });
-
-  map.addLayer({
     id: "route-events",
     type: "circle",
     source: "telemetry",
@@ -211,21 +237,27 @@ function addOverlayLayers(
     },
   });
 
-  addGpsLayers(map);
-
   // Native Three.js WebGL2 3D layer (buildings, asphalt roads & markings, trees,
   // swappable instanced bus models, dynamic 45m forward path ribbon, GPU HUD pills)
   map.addLayer(threeLayer);
+  addStopLayers(map);
+  addGpsLayers(map);
 }
 
-type FrameBusEntry = RenderBusState & HeadwayAdjustableBus;
+type FrameBusEntry = RenderBusState & HeadwayAdjustableBus & { routeId: string };
 
 export default function MapScene({
   page,
+  stops,
+  selectedStop,
+  onStopSelect,
   onVehicleSelect,
   onMapClear,
 }: {
   page: string;
+  stops: MapStop[];
+  selectedStop: MapStop | undefined;
+  onStopSelect: (id: string) => void;
   onVehicleSelect: (id: string) => void;
   onMapClear: () => void;
 }) {
@@ -251,6 +283,7 @@ export default function MapScene({
     run, selected, altitude, cameraMode, setCameraMode, focus, report, cursor, status,
     simBundle, cartography, atmosphere, showDevTools, setFps, defaultBusModelId, busModelOverrides,
     customBusModels, getReplaySecond, selectedSimBus, selectedRows, chosenTripId, truth,
+    showGps, showPlan, routeFilter, playbackRate,
   } = useSession();
 
   const mode3d = cameraMode !== "2D";
@@ -279,8 +312,8 @@ export default function MapScene({
 
   const detailBounds = cartography?.detail_bounds;
   const latest = {
-    onVehicleSelect, onMapClear, setCameraMode, setFps, atmosphere, mode3d, following,
-    page, selected, run, simBundle, compiledRoutes, alternatives, detailBounds, getReplaySecond, showDevTools,
+    onVehicleSelect, onStopSelect, onMapClear, setCameraMode, setFps, atmosphere, mode3d, following,
+    page, selected, run, simBundle, compiledRoutes, alternatives, detailBounds, getReplaySecond, showDevTools, routeFilter, playbackRate,
   };
   const latestRef = useRef(latest);
   useEffect(() => { latestRef.current = latest; });
@@ -297,14 +330,15 @@ export default function MapScene({
     };
     const selectedRoute = selectedSimBus?.route_id;
     for (const [id, route] of compiledRoutes) {
-      if (!selectedRoute || id === selectedRoute || page !== "/trips") append("plan", corridors.planned, route.coords);
+      if (showPlan && (!routeFilter || routeFilter === id || page === "/trips") &&
+          (!selectedRoute || id === selectedRoute || page !== "/trips")) append("plan", corridors.planned, route.coords);
     }
     for (const event of simBundle?.traffic ?? []) {
       if (event.start_s <= mapCursor && mapCursor < event.end_s) {
         for (const line of event.coordinates) append("traffic", corridors.jam, smoothPolyline(line, 1));
       }
     }
-    if (selectedRows) {
+    if (showGps && selectedRows) {
       const delivered = observedEvent(selectedRows, mapCursor);
       const excluded = new Set(selectedSimBus?.math.outlier_ids ?? []);
       const rejected = new Set(delivered.filter((point) => point.observationId && excluded.has(point.observationId))
@@ -314,12 +348,9 @@ export default function MapScene({
     for (const segment of trackSegments(observedEvent(truth ?? [], mapCursor))) {
       append("qa-truth", corridors.qaTruth, segment);
     }
-    for (const plan of simBundle?.routes ?? []) {
-      if (page === "/trips" && selectedRoute && plan.route_id !== selectedRoute) continue;
-      for (const stop of plan.stops) points.push(pointFeature(stop.position, { kind: "stop", label: stop.name }));
-    }
     for (const bus of simBundle?.buses ?? []) {
       if (page === "/trips" && bus !== selectedSimBus) continue;
+      if (page !== "/trips" && routeFilter && bus.route_id !== routeFilter) continue;
       for (const dev of bus.math.deviations) {
         if (dev.available_s > mapCursor || dev.track.length < 2) continue;
         append("deviation", corridors.deviations, dev.track);
@@ -336,7 +367,7 @@ export default function MapScene({
       pointsGeoJson: { type: "FeatureCollection", features: points } as FeatureCollection,
       corridors,
     };
-  }, [compiledRoutes, simBundle, selectedSimBus, selectedRows, mapCursor, page, truth]);
+  }, [compiledRoutes, simBundle, selectedSimBus, selectedRows, mapCursor, page, truth, showPlan, showGps, routeFilter]);
 
   // 1. Mount MapLibre GL JS + Three.js 3D Surgut custom layer (keyless, zero Mapbox token)
   useEffect(() => {
@@ -445,6 +476,11 @@ export default function MapScene({
     };
 
     map.on("click", (event) => {
+      const stop = map.getLayer("stop-symbols") && map.queryRenderedFeatures(event.point, { layers: ["stop-symbols"] })[0];
+      if (stop) {
+        latestRef.current.onStopSelect(String(stop.properties.id));
+        return;
+      }
       const hit = findNearestBus(event.point.x, event.point.y);
       if (hit) {
         latestRef.current.onVehicleSelect(hit.id);
@@ -454,7 +490,8 @@ export default function MapScene({
     });
 
     map.on("mousemove", (event) => {
-      const hit = findNearestBus(event.point.x, event.point.y);
+      const hit = findNearestBus(event.point.x, event.point.y) ||
+        (map.getLayer("stop-symbols") && map.queryRenderedFeatures(event.point, { layers: ["stop-symbols"] }).length > 0);
       map.getCanvas().style.cursor = hit ? "pointer" : "";
     });
 
@@ -517,13 +554,26 @@ export default function MapScene({
 
   useEffect(() => {
     if (!ready) return;
+    const src = mapRef.current?.getSource("bus-stops") as GeoJSONSource | undefined;
+    const route = page === "/trips" ? selectedSimBus?.route_id : routeFilter;
+    src?.setData({
+      type: "FeatureCollection",
+      features: stops.filter((stop) => !route || stop.routes.some(({ routeId }) => routeId === route))
+        .map((stop, i) => pointFeature(stop.position, {
+          id: stop.id, label: stop.name, selected: stop === selectedStop ? 1 : 0, priority: stop === selectedStop ? 0 : i + 1,
+        })),
+    });
+  }, [ready, stops, selectedStop, routeFilter, page, selectedSimBus?.route_id]);
+
+  useEffect(() => {
+    if (!ready) return;
     const src = mapRef.current?.getSource("diagnostics") as GeoJSONSource | undefined;
-    src?.setData(diagnostic
-      ? diagnostics(selectedRows ?? [], truth, cursor, status.last,
+    src?.setData(showGps && (diagnostic || showDevTools)
+      ? diagnostics(selectedRows ?? [], undefined, cursor, status.last,
         new Set(report.detected.filter((event) => event.kind === "outlier").map((event) => event.from)),
         [])
       : emptyCollection);
-  }, [ready, diagnostic, selectedRows, truth, cursor, status.last, report.detected]);
+  }, [ready, showGps, showDevTools, diagnostic, selectedRows, cursor, status.last, report.detected]);
 
   // 7. Camera mode (2D / 3D / 3F), focus jumps, altitude buttons, and page padding
   useEffect(() => {
@@ -638,7 +688,10 @@ export default function MapScene({
     let previousSelection = "";
     let previousPage = "";
     let previousMode = "";
+    let previousFilter = "";
+    let previousDiagnostics = false;
     let settleUntil = 0;
+    const headings = new Map<string, { value: number; velocity: number; tripId: string }>();
 
     const tick = (now: number) => {
       rafId = requestAnimationFrame(tick);
@@ -652,12 +705,15 @@ export default function MapScene({
       const delta = t - previousTime;
       const mode = st.following ? "3F" : st.mode3d ? "3D" : "2D";
       const runChanged = previousBundle !== st.simBundle;
-      const changed = runChanged || st.page !== previousPage || mode !== previousMode || st.selected !== previousSelection;
+      const changed = runChanged || st.page !== previousPage || mode !== previousMode ||
+        st.selected !== previousSelection || st.routeFilter !== previousFilter || st.showDevTools !== previousDiagnostics;
       const seek = runChanged || delta < 0 || delta > 8 || !Number.isFinite(delta);
       if (seek) {
         busMotionCacheRef.current.clear();
+        headings.clear();
         droneStateRef.current.initialized = false;
       }
+      if (st.following && st.selected !== previousSelection) droneStateRef.current.initialized = false;
       if (changed || delta !== 0) settleUntil = now + 650;
       if (!changed && delta === 0 && !(st.following && now < settleUntil)) return;
       previousTime = t;
@@ -665,6 +721,8 @@ export default function MapScene({
       previousSelection = st.selected;
       previousPage = st.page;
       previousMode = mode;
+      previousFilter = st.routeFilter;
+      previousDiagnostics = st.showDevTools;
 
       const frameBuses: FrameBusEntry[] = [];
       let selectedEntry: FrameBusEntry | undefined;
@@ -677,13 +735,23 @@ export default function MapScene({
             st.run.source === "import" ? 0 : undefined, st.alternatives);
           if (!pose) continue;
           const tone = classifySimBusTone(bus, pose, drawingTime, t, startMs);
-          frameBuses.push({ ...pose, id: bus.vehicle_id, routeLabel: bus.route_label,
+          frameBuses.push({ ...pose, id: bus.vehicle_id, routeId: bus.route_id, routeLabel: bus.route_label,
             selected: bus.vehicle_id === st.selected, tone, indicator: turnSignal(pose, drawingTime), tripId: bus.trip_id, departure: bus.start_s });
         }
       }
 
       resolveBusHeadwaySpacing(frameBuses, seek ? 0 : delta, busMotionCacheRef.current);
-      const visible = frameBuses.filter((bus) => !bus.hidden);
+      const visible = frameBuses.filter((bus) => !bus.hidden && (!st.routeFilter || st.routeFilter === bus.routeId));
+      for (const bus of visible) {
+        const motion = headings.get(bus.id);
+        if (!motion || motion.tripId !== bus.tripId) {
+          headings.set(bus.id, { value: bus.headingDeg, velocity: 0, tripId: bus.tripId });
+        } else {
+          const damping = 0.22 * Math.sqrt(Math.min(1, 2 / st.playbackRate));
+          const heading = bus.speedKmh < 1 ? motion.value : bus.headingDeg;
+          bus.headingDeg = (dampBearing(motion, heading, damping, dt) % 360 + 360) % 360;
+        }
+      }
       selectedEntry = visible.find((bus) => bus.selected);
       activeBusesRef.current = visible;
       layer.setBuses(visible);
@@ -710,6 +778,8 @@ export default function MapScene({
           position: selectedEntry && [selectedEntry.lon, selectedEntry.lat, selectedEntry.headingDeg],
           camera: st.following ? [map.getCenter().lng, map.getCenter().lat, map.getBearing()] : null,
         });
+      } else if (container.current?.dataset.frame !== undefined) {
+        delete container.current.dataset.frame;
       }
     };
 

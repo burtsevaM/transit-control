@@ -22,6 +22,22 @@ export type SimStop = {
   position: Coordinate;
 };
 
+export type SimCatalog = {
+  engine: string;
+  max_vehicles: number;
+  max_trips: number;
+  default_routes: string[];
+  routes: {
+    route_id: string;
+    number: string;
+    label: string;
+    next_route_id: string;
+    stops: Pick<SimStop, "stop_id" | "name">[];
+  }[];
+  alternatives: { id: string; label: string; route_id: string }[];
+  roads: string[];
+};
+
 export type SimRouteGeometry = {
   route_id: string;
   label: string;

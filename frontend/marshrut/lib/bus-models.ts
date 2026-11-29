@@ -6,11 +6,23 @@ export type BusModelPreset = {
   name: string;
   url: string;
   description: string;
+  detailUrl?: string;
+  lengthM?: number;
   isCustom?: boolean;
   front?: BusFrontAxis;
 };
 
+export const DEFAULT_BUS_MODEL_ID = "nefaz-5299";
 export const DEFAULT_BUS_MODELS: BusModelPreset[] = [
+  {
+    id: DEFAULT_BUS_MODEL_ID,
+    name: "НЕФАЗ-5299 · Сургут",
+    url: "/models/nefaz-5299-fleet.glb",
+    detailUrl: "/models/nefaz-5299-detail.glb",
+    description: "Бирюзовый городской НЕФАЗ с салоном, дверями и рабочей оптикой.",
+    lengthM: 12.55,
+    front: "-X",
+  },
   {
     id: "procedural-liaz",
     name: "Городской автобус (детальный 3D)",

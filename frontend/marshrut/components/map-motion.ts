@@ -13,6 +13,7 @@ import {
 } from "../lib/telemetry.ts";
 import { currentDeparture, MAX_INTERP_GAP_S, sampleBracket, SIM_FLAG_OUTLIER, upperBound } from "../lib/sim-adapter.ts";
 import type { SimBusTrip } from "../lib/sim-types.ts";
+import { bezier, roundedRoadPath, type CurveSpan, type RoadPoint } from "../lib/road-curve.ts";
 
 const METERS_PER_DEG_LAT = 111_195;
 const DEFAULT_ORIGIN: Coordinate = [73.4398, 61.2523];
@@ -20,10 +21,6 @@ const EARTH_CIRCUMFERENCE_M = 40075016.686;
 const DEFAULT_FOV_DEG = 58;
 export const RIGHT_HAND_LANE_OFFSET_M = 4.35;
 export const MIN_BUS_HEADWAY_M = 17.5;
-
-type XZ = { x: number; z: number };
-type Curve = { points: XZ[]; derivatives: XZ[] };
-type Span = { curve: Curve; from: number; to: number };
 
 export type CompiledRoutePath = {
   originLon: number;
@@ -36,7 +33,7 @@ export type CompiledRoutePath = {
   segDx: Float64Array;
   segDz: Float64Array;
   segLen: Float64Array;
-  spans: (Span | null)[];
+  spans: (CurveSpan | null)[];
   totalLength: number;
 };
 
@@ -49,77 +46,20 @@ function shortestAngleDiff(from: number, to: number) {
 function heading(dx: number, dz: number) {
   return ((Math.atan2(dx, -dz) * 180) / Math.PI + 360) % 360;
 }
-function toXZ(lon: number, lat: number, route: Pick<CompiledRoutePath, "originLon" | "originLat" | "cosLat">): XZ {
+function toXZ(lon: number, lat: number, route: Pick<CompiledRoutePath, "originLon" | "originLat" | "cosLat">): RoadPoint {
   return { x: (lon - route.originLon) * METERS_PER_DEG_LAT * route.cosLat,
     z: (route.originLat - lat) * METERS_PER_DEG_LAT };
 }
-function toLngLat(point: XZ, route: Pick<CompiledRoutePath, "originLon" | "originLat" | "cosLat">): Coordinate {
+function toLngLat(point: RoadPoint, route: Pick<CompiledRoutePath, "originLon" | "originLat" | "cosLat">): Coordinate {
   return [route.originLon + point.x / (METERS_PER_DEG_LAT * route.cosLat),
     route.originLat - point.z / METERS_PER_DEG_LAT];
 }
-function mixXZ(a: XZ, b: XZ, t: number): XZ {
-  return { x: a.x + (b.x - a.x) * t, z: a.z + (b.z - a.z) * t };
-}
-function bezier(points: XZ[], t: number): XZ {
-  const u = 1 - t;
-  const coefficients = points.length === 6
-    ? [u ** 5, 5 * t * u ** 4, 10 * t ** 2 * u ** 3, 10 * t ** 3 * u ** 2, 5 * t ** 4 * u, t ** 5]
-    : [u ** 4, 4 * t * u ** 3, 6 * t ** 2 * u ** 2, 4 * t ** 3 * u, t ** 4];
-  let x = 0, z = 0;
-  for (let i = 0; i < points.length; i++) {
-    x += coefficients[i] * points[i].x;
-    z += coefficients[i] * points[i].z;
-  }
-  return { x, z };
-}
-
 export function compileRoutePath(rawCoords: Coordinate[], origin: Coordinate = DEFAULT_ORIGIN): CompiledRoutePath | null {
   const frame = { originLon: origin[0], originLat: origin[1], cosLat: Math.cos(origin[1] * Math.PI / 180) };
-  const points: XZ[] = [];
-  for (const coord of rawCoords) {
-    const p = toXZ(...coord, frame);
-    const last = points.at(-1);
-    if (!last || Math.hypot(p.x - last.x, p.z - last.z) > 0.75) points.push(p);
-  }
-  if (points.length < 2) return null;
-  const vertices = [points[0]];
-  const spans: (Span | null)[] = [];
-
-  function append(point: XZ, span: Span | null = null) {
-    const from = vertices.at(-1)!;
-    if (Math.hypot(point.x - from.x, point.z - from.z) < 0.01) return;
-    vertices.push(point);
-    spans.push(span);
-  }
-
-  for (let i = 1; i < points.length - 1; i++) {
-    const a = points[i - 1], b = points[i], c = points[i + 1];
-    const before = Math.hypot(b.x - a.x, b.z - a.z);
-    const after = Math.hypot(c.x - b.x, c.z - b.z);
-    const dot = ((b.x - a.x) * (c.x - b.x) + (b.z - a.z) * (c.z - b.z)) / (before * after);
-    if (dot > 0.99995 || dot < -0.995) {
-      append(b);
-      continue;
-    }
-    // The first and last three control points are collinear with the road.
-    // Curvature therefore goes to zero at both joins.
-    const cut = Math.min(before * 0.42, after * 0.42, 12);
-    const entry = (f: number) => mixXZ(b, a, (cut * f) / before);
-    const exit = (f: number) => mixXZ(b, c, (cut * f) / after);
-    const control = [entry(1), entry(0.62), entry(0.26), exit(0.26), exit(0.62), exit(1)];
-    const curve = {
-      points: control,
-      derivatives: control.slice(1).map((p, j) => ({ x: p.x - control[j].x, z: p.z - control[j].z })),
-    };
-    append(control[0]);
-    const steps = Math.max(5, Math.ceil(cut * 2));
-    for (let j = 1; j <= steps; j++) {
-      append(bezier(control, j / steps), { curve, from: (j - 1) / steps, to: j / steps });
-    }
-  }
-  append(points.at(-1)!);
-
+  const { vertices, spans } = roundedRoadPath(rawCoords.map((coord) => toXZ(...coord, frame)),
+    { radius: 24, maxCut: 25, tolerance: 1 });
   const n = vertices.length;
+  if (n < 2) return null;
   const x = Float64Array.from(vertices, (v) => v.x);
   const z = Float64Array.from(vertices, (v) => v.z);
   const cumDist = new Float64Array(n);
@@ -150,24 +90,38 @@ function routeFrame(route: CompiledRoutePath, s: number) {
   return { s, point, tangent, index };
 }
 
-export function sampleRouteAtArcLength(route: CompiledRoutePath, s: number, laneOffsetM = 0) {
+function lanePoint(route: CompiledRoutePath, s: number, laneOffsetM: number) {
   const frame = routeFrame(route, s);
-  const left = Math.max(0, frame.s - 3.2);
-  const right = Math.min(route.totalLength, frame.s + 3.2);
+  if (laneOffsetM === 0) return frame;
+  const left = Math.max(0, frame.s - 3.5);
+  const right = Math.min(route.totalLength, frame.s + 3.5);
   let { x: dx, z: dz } = frame.tangent;
   if (route.spans[frame.index] || left < route.cumDist[frame.index] || right > route.cumDist[frame.index + 1]) {
-    // A 6.4 m axle span keeps the body yaw smooth when the route enters a tight turn.
     const back = routeFrame(route, left).point;
     const ahead = routeFrame(route, right).point;
     dx = ahead.x - back.x;
     dz = ahead.z - back.z;
   }
   const length = Math.hypot(dx, dz) || 1;
-  const point = frame.point;
-  point.x -= (dz / length) * laneOffsetM;
-  point.z += (dx / length) * laneOffsetM;
+  frame.point.x -= (dz / length) * laneOffsetM;
+  frame.point.z += (dx / length) * laneOffsetM;
+  return frame;
+}
+
+export function sampleRouteAtArcLength(route: CompiledRoutePath, s: number, laneOffsetM = 0) {
+  const { point, tangent, index, s: along } = lanePoint(route, s, laneOffsetM);
+  const rear = Math.max(0, along - 4.5);
+  const front = Math.min(route.totalLength, along + 4.5);
+  let { x: dx, z: dz } = tangent;
+  // The body follows the chord through the road under the bus, not a point on the centerline.
+  if (route.spans[index] || rear - 3.5 < route.cumDist[index] || front + 3.5 > route.cumDist[index + 1]) {
+    const a = lanePoint(route, rear, laneOffsetM).point;
+    const b = lanePoint(route, front, laneOffsetM).point;
+    dx = b.x - a.x;
+    dz = b.z - a.z;
+  }
   const [lon, lat] = toLngLat(point, route);
-  return { lon, lat, x: point.x, z: point.z, headingDeg: heading(dx, dz), s: frame.s };
+  return { lon, lat, x: point.x, z: point.z, headingDeg: heading(dx, dz), s: along };
 }
 
 export function projectOntoRoute(route: CompiledRoutePath, lon: number, lat: number, course: number | null, hint?: number) {
@@ -194,17 +148,28 @@ export function projectOntoRoute(route: CompiledRoutePath, lon: number, lat: num
       distanceM = d;
     }
   }
-  return { s, distanceM, headingDeg: sampleRouteAtArcLength(route, s).headingDeg };
+  return { s, distanceM };
 }
 
 export function extractForwardPath(route: CompiledRoutePath, s: number, length = 45, step = 2.25, lane = RIGHT_HAND_LANE_OFFSET_M) {
-  const end = Math.min(s + length, route.totalLength);
-  if (end - s < 2) return [];
-  const count = Math.ceil((end - s) / step);
-  return Array.from({ length: count + 1 }, (_, i): Coordinate => {
-    const p = sampleRouteAtArcLength(route, s + (end - s) * i / count, lane);
-    return [p.lon, p.lat];
-  });
+  if (route.totalLength - s < 2 || length <= 0 || step <= 0) return [];
+  let previous = lanePoint(route, s, lane).point;
+  const points = [toLngLat(previous, route)];
+  let distance = 0;
+  while (s < route.totalLength && distance < length) {
+    s = Math.min(s + step, route.totalLength);
+    const point = lanePoint(route, s, lane).point;
+    const span = Math.hypot(point.x - previous.x, point.z - previous.z);
+    const part = Math.min(span, length - distance);
+    if (part > 0) {
+      const ratio = part / span;
+      points.push(toLngLat({ x: previous.x + ratio * (point.x - previous.x),
+        z: previous.z + ratio * (point.z - previous.z) }, route));
+      distance += part;
+    }
+    previous = point;
+  }
+  return points;
 }
 
 const projected = new WeakMap<SimBusTrip, Map<CompiledRoutePath, ReturnType<typeof projectOntoRoute>[]>>();
@@ -274,38 +239,46 @@ export function sampleSmoothSimBusPose(
   const distance = meters(a, b);
   const elapsed = second - bus.mx[left];
   if (elapsed > 0 && right !== null && ((bus.flg[right] & SIM_FLAG_OUTLIER) || distance > 44 * gap + 12)) return null;
-  function fit(path: CompiledRoutePath, tolerance: number) {
-    const values = projectedSamples(bus, path);
-    const first = values[left], last = right === null ? first : values[right];
-    return Math.max(first.distanceM, last.distanceM) <= tolerance && last.s >= first.s &&
-      last.s - first.s <= distance * 2.2 + 12 ? { path, first, last } : undefined;
+  function matched(index: number) {
+    const planned = route && projectedSamples(bus, route)[index];
+    if (route && planned && planned.distanceM <= 8) return { path: route, s: planned.s, lane: laneOffset };
+    let candidate = route && planned && planned.distanceM <= 14 ? { path: route, s: planned.s, lane: laneOffset } : null;
+    let score = candidate && planned ? planned.distanceM : Infinity;
+    for (const path of alternatives) {
+      const point = projectedSamples(bus, path)[index];
+      if (point.distanceM <= 11 && point.distanceM + 3 < score) {
+        score = point.distanceM + 3;
+        candidate = { path, s: point.s, lane: laneOffset === 0 ? 0 : 2.15 };
+      }
+    }
+    return candidate;
   }
-  const plan = route && fit(route, 14);
-  const detour = plan || alternatives.map((path) => fit(path, 11)).find(Boolean);
-  const p = detour?.first;
-  const q = detour?.last;
-  if (!plan && detour) laneOffset = 2.15;
+  const p = matched(left);
+  const q = right === null ? p : matched(right);
   const speedA = bus.spd[left];
   const speedB = right === null ? speedA : bus.spd[right];
-  const course = bus.hdg[left] ?? p?.headingDeg ?? 0;
+  const course = bus.hdg[left] ?? 0;
   const nextCourse = right === null ? course : bus.hdg[right] ?? course;
   const t = gap > 0 ? clamp(elapsed / gap, 0, 1) : 0;
   const speedKmh = speedA + (speedB - speedA) * t;
   const outside = Boolean(bus.outside[left]);
   const braking = gap > 0 && (speedA - speedB) / gap >= 1.05;
 
-  if (p && q && detour) {
+  if (p && q && p.path === q.path && q.s >= p.s && q.s - p.s <= distance * 2.2 + 12) {
     const s = p.s + distanceAtTime(q.s - p.s, gap, speedA / 3.6, speedB / 3.6, elapsed);
-    const pose = sampleRouteAtArcLength(detour.path, s, laneOffset);
-    return { ...pose, speedKmh, quality: p.distanceM > 0.1 || laneOffset !== 0 || elapsed > 0 ? "estimated" : "observed",
-      routeS: s, routePath: detour.path, laneOffset, outside, braking };
+    const pose = sampleRouteAtArcLength(p.path, s, p.lane);
+    return { ...pose, speedKmh, quality: "estimated", routeS: s, routePath: p.path, laneOffset: p.lane, outside, braking };
   }
   const fraction = distance > 0 ? distanceAtTime(distance, gap, speedA / 3.6, speedB / 3.6, elapsed) / distance : t;
-  const headingDeg = (course + shortestAngleDiff(course, nextCourse) * fraction + 360) % 360;
-  const lon = a[0] + (b[0] - a[0]) * fraction;
-  const lat = a[1] + (b[1] - a[1]) * fraction;
+  // Each received endpoint has one visual position, even where two route branches meet.
+  const start = p ? sampleRouteAtArcLength(p.path, p.s, p.lane) : { lon: a[0], lat: a[1], headingDeg: course };
+  const end = q ? sampleRouteAtArcLength(q.path, q.s, q.lane) : { lon: b[0], lat: b[1], headingDeg: nextCourse };
+  const yawFraction = fraction ** 2 * (3 - 2 * fraction);
+  const headingDeg = (start.headingDeg + shortestAngleDiff(start.headingDeg, end.headingDeg) * yawFraction + 360) % 360;
+  const lon = start.lon + (end.lon - start.lon) * fraction;
+  const lat = start.lat + (end.lat - start.lat) * fraction;
   return { lon, lat, headingDeg, speedKmh, routeS: null, routePath: null, laneOffset: 0, outside, braking,
-    quality: elapsed > 0 && right !== null ? "estimated" : "observed" };
+    quality: p || q || (elapsed > 0 && right !== null) ? "estimated" : "observed" };
 }
 
 export function turnSignal(pose: SmoothBusPose, second: number): -1 | 0 | 1 {
@@ -466,6 +439,10 @@ export function smoothDamp(state: Spring, target: number, seconds: number, dt: n
   return state.value;
 }
 
+export function dampBearing(state: Spring, target: number, seconds: number, dt: number) {
+  return smoothDamp(state, state.value + shortestAngleDiff(state.value, target), seconds, dt);
+}
+
 export function createDroneChaseState() {
   return {
     initialized: false,
@@ -490,10 +467,9 @@ export function followCamera(
     state.z = { value: bus.z, velocity: 0 };
     state.bearing = { value: pose.headingDeg, velocity: 0 };
   }
-  const direction = state.bearing.value + shortestAngleDiff(state.bearing.value, pose.headingDeg);
-  const bearing = smoothDamp(state.bearing, direction, 0.40, dt);
-  const x = smoothDamp(state.x, bus.x, 0.25, dt);
-  const z = smoothDamp(state.z, bus.z, 0.25, dt);
+  const bearing = dampBearing(state.bearing, pose.headingDeg, 0.66, dt);
+  const x = smoothDamp(state.x, bus.x, 0.32, dt);
+  const z = smoothDamp(state.z, bus.z, 0.32, dt);
   const [lon, lat] = toLngLat({ x, z }, roadFrame);
   const center = offsetMeters([lon, lat], bearing, 12);
   map.jumpTo({ center, zoom: altitudeToZoom(map, altitude, pitch, center[1]), pitch, bearing });

@@ -49,6 +49,7 @@ export function Trips() {
     chosenTripId,
     setChosenTripId,
     qaEvents,
+    simLoading,
   } = useSession();
   const selected = selectedId || fleetIds[0];
   const { close, preferences, updatePreferences } = usePanels();
@@ -124,9 +125,15 @@ export function Trips() {
       ),
     );
   }
+  if (!simBus) return <>
+    <PanelRail ids={["report", "stops", "legend"]} />
+    <MapPanel id="report"><p className="panel-intro">
+      {simLoading ? "Загружаем рассчитанные рейсы…" : "Открой прогон в симуляторе, чтобы проверить рейсы."}
+    </p></MapPanel>
+  </>;
   return (
     <>
-      <PanelRail ids={["report", "summary", "legend"]} />
+      <PanelRail ids={["report", "summary", "stops", "legend"]} />
       <MapPanel id="report">
         <div className="trip-panel">
           <div className="section-heading">

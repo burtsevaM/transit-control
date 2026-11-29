@@ -45,6 +45,8 @@ export function Monitoring() {
     simBundle,
     fleetTrips,
     selectedRows,
+    routeFilter,
+    setRouteFilter,
   } = useSession();
   const { close, preferences, updatePreferences } = usePanels();
   const [expandedEvent, setExpandedEvent] = useState("");
@@ -57,7 +59,9 @@ export function Monitoring() {
       const simBus = fleetTrips.get(id);
       const points = simBus ? simTripRows(simBus) : [];
       const last = lastPoint(points, cursorWhole);
-      const offline = Boolean(last && cursorWhole - last.second > MAX_INTERP_GAP_S && cursorWhole < (simBus?.end_s ?? 0));
+      const waiting = Boolean(simBus && cursorWhole < simBus.start_s);
+      const ended = Boolean(simBus && cursorWhole > simBus.end_s);
+      const offline = !waiting && !ended && (!last || cursorWhole - last.second > MAX_INTERP_GAP_S);
       const outside = Boolean(simBus && last?.observationId && simBus.math.outside[last.observationId]);
       const tone = simBus && last && !offline
         ? classifySimBusTone(simBus, { outside }, cursorWhole, cursorWhole, run.start!)
@@ -75,8 +79,11 @@ export function Monitoring() {
       );
       return {
         id,
+        routeId: simBus?.route_id,
         last,
         offline,
+        waiting,
+        ended,
         departure,
         late,
         trip: tripLabel(id, index, simBus),
@@ -85,8 +92,10 @@ export function Monitoring() {
       };
   }), [fleetIds, fleetTrips, run.start, run.scenario.route, cursorWhole]);
 
-  const offline = fleet.filter((entry) => entry.offline).length;
-  const visibleFleet = fleet.filter(
+  const routeFleet = routeFilter ? fleet.filter((entry) => entry.routeId === routeFilter) : fleet;
+  const offline = routeFleet.filter((entry) => entry.offline).length;
+  const online = routeFleet.filter((entry) => !entry.offline && !entry.waiting && !entry.ended).length;
+  const visibleFleet = routeFleet.filter(
     (entry) =>
       (entry.id + " " + entry.trip + " " + entry.routeLabel)
         .toLowerCase()
@@ -183,7 +192,7 @@ export function Monitoring() {
   return (
     <>
       <PanelRail
-        ids={["fleet", "vehicle", "telemetry", "events", "legend"]}
+        ids={["fleet", "stops", "vehicle", "telemetry", "events", "legend"]}
         alert={fleet.some((entry) => entry.departure || entry.offline)}
       />
       <MapPanel id="fleet">
@@ -191,7 +200,7 @@ export function Monitoring() {
           <div className="fleet-meta muted">
             <span>
               <i className="dot success" />
-              {fleet.length - offline} в сети
+              {online} в сети
             </span>
             <span className={offline ? "danger" : ""}>{offline} без GPS</span>
           </div>
@@ -203,6 +212,13 @@ export function Monitoring() {
             value={query}
             onChange={(e) => updatePreferences({ query: e.target.value })}
           />
+          {(simBundle?.routes.length ?? 0) > 1 && <label className="dialog-field fleet-route-filter">
+            <span>Маршрут на карте</span>
+            <select value={routeFilter} onChange={(event) => setRouteFilter(event.target.value)}>
+              <option value="">Все маршруты</option>
+              {simBundle!.routes.map((route) => <option key={route.route_id} value={route.route_id}>{route.label}</option>)}
+            </select>
+          </label>}
           <div className="segmented" aria-label="Фильтр автобусов">
             {tabs.map(([kind, label]) => (
               <button
@@ -212,10 +228,10 @@ export function Monitoring() {
               >
                 {label}{" "}
                 {kind === "all"
-                  ? fleet.length
+                  ? routeFleet.length
                   : kind === "offline"
                     ? offline
-                    : fleet.filter((e) => e.departure || e.late || e.offline)
+                    : routeFleet.filter((e) => e.departure || e.late || e.offline)
                         .length}
               </button>
             ))}
@@ -239,7 +255,7 @@ export function Monitoring() {
                 <span
                   className={
                     "status-chip " +
-                    (entry.departure
+                    (entry.waiting || entry.ended || entry.offline ? "neutral" : entry.departure
                       ? "critical"
                       : entry.late
                         ? "warning"
@@ -248,7 +264,7 @@ export function Monitoring() {
                   title={entry.offline ? "Нет актуального сигнала GPS" : undefined}
                 >
                   <i className="dot" aria-hidden="true" />
-                  {entry.departure
+                  {entry.waiting ? "До выпуска" : entry.ended ? "Завершён" : entry.offline ? "Нет GPS" : entry.departure
                     ? "Сбился с пути"
                     : entry.late
                       ? "Опаздывает"

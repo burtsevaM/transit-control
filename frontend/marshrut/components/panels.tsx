@@ -8,6 +8,7 @@ import {
   IdCard,
   Layers3,
   List,
+  MapPin,
   Play,
   SlidersHorizontal,
   X,
@@ -34,6 +35,7 @@ const panels = {
   legend: { label: "Легенда", icon: Layers3, size: "compact" },
   simulator: { label: "Симулятор", icon: SlidersHorizontal, size: "settings" },
   playback: { label: "Воспроизведение", icon: Play, size: "wide" },
+  stops: { label: "Остановки", icon: MapPin, size: "standard" },
   report: { label: "Отчёт о рейсе", icon: FileText, size: "report" },
   summary: {
     label: "Сводка рейса",
@@ -43,6 +45,12 @@ const panels = {
 } as const;
 
 export type PanelId = keyof typeof panels;
+export function defaultPanel(page: string): PanelId | null {
+  if (page === "/simulator") return "simulator";
+  if (page === "/trips") return "report";
+  return null;
+}
+
 type PanelState = {
   page: string;
   active: PanelId | null;
@@ -65,7 +73,7 @@ const PanelContext = createContext<PanelControls | null>(null);
 
 export function PanelProvider({ children }: { children: ReactNode }) {
   const page = usePathname();
-  const [state, setState] = useState<PanelState>({ page, active: null });
+  const [state, setState] = useState<PanelState>({ page, active: defaultPanel(page) });
   const [preferences, setPreferences] = useState<PanelPreferences>({
     query: "",
     fleetFilter: "all",
@@ -78,7 +86,7 @@ export function PanelProvider({ children }: { children: ReactNode }) {
   let active = state.active;
   if (state.page !== page) {
     // Явный переход из карточки автобуса может открыть отчёт на новой странице.
-    active = state.pending?.page === page ? state.pending.id : null;
+    active = state.pending?.page === page ? state.pending.id : defaultPanel(page);
     setState({ page, active });
   }
 
@@ -188,9 +196,11 @@ export function PanelRail({
 export function MapPanel({
   id,
   children,
+  footer,
 }: {
   id: PanelId;
   children: ReactNode;
+  footer?: ReactNode;
 }) {
   const { active, close } = usePanels();
   const heading = useRef<HTMLHeadingElement>(null);
@@ -225,6 +235,7 @@ export function MapPanel({
         </button>
       </header>
       <div className="map-panel-content">{children}</div>
+      {footer && <div className="map-panel-footer">{footer}</div>}
     </section>
   );
 }

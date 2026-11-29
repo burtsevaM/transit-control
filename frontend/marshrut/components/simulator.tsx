@@ -2,12 +2,14 @@
 
 import Link from "next/link";
 import { FileDown, Pencil, Pause, Play, Plus, Trash2 } from "lucide-react";
-import { useState, type FormEvent, type ReactNode } from "react";
+import { useEffect, useState, type FormEvent, type ReactNode } from "react";
 import {
   displayTime, eventVehicle, exportTelemetry, labels, simulationTime,
   type Scenario, type ScenarioEvent, type ScenarioKind,
 } from "@/lib/telemetry";
 import { download } from "@/lib/download";
+import { PRESENTATION_BUFFER_S } from "@/lib/sim-adapter";
+import type { SimCatalog } from "@/lib/sim-types";
 import { Dialog } from "./dialogs";
 import { useSession } from "./session";
 import { MapPanel, PanelRail, usePanels } from "./panels";
@@ -18,10 +20,10 @@ type Field = [name: string, label: string, initial?: number, min?: number, max?:
 const eventFields: Record<ScenarioKind, Field[]> = {
   traffic: [["speed_factor", "Доля исходной скорости", 0.35, 0.01, 0.99]],
   breakdown: [],
-  route_deviation: [["trip_number", "Номер подходящего рейса автобуса", 1, 1, 240]],
-  shortcut: [["trip_number", "Номер подходящего рейса автобуса", 1, 1, 240]],
-  stop_pass_through: [["trip_number", "Номер рейса автобуса", 1, 1, 240], ["stop_index", "Номер остановки после отправления", 1, 1]],
-  departure_offset: [["trip_number", "Номер рейса автобуса", 1, 1, 240], ["seconds", "Сдвиг отправления, с", 120]],
+  route_deviation: [],
+  shortcut: [],
+  stop_pass_through: [],
+  departure_offset: [["seconds", "Сдвиг отправления, с", 120]],
   gps_noise: [["sigma_m", "Разброс σ, м", 12, 0], ["reported_accuracy_m", "Точность в сообщении, м", undefined, 0]],
   gps_drift: [["sigma_m", "Разброс σ, м", 6, 0], ["tau_s", "Время корреляции, с", 30, 0.01], ["reported_accuracy_m", "Точность в сообщении, м", undefined, 0]],
   gps_bias: [["east_m", "Смещение на восток, м", 18], ["north_m", "Смещение на север, м", 0]],
@@ -43,7 +45,24 @@ function defaultEventParams(kind: ScenarioKind): ScenarioEvent["parameters"] {
   if (kind === "route_deviation") params.alternative = "museum";
   if (kind === "shortcut") params.alternative = "gazprom";
   if (kind === "gps_spoof") params.position = [73.44, 61.25];
+  if (kind === "stop_pass_through") params.stop_index = 1;
   return params;
+}
+
+function selectedStarts(draft: Scenario, catalog: SimCatalog) {
+  if (draft.routes) return draft.routes;
+  if (draft.route === "route-10") return ["surgut-10-forward"];
+  if (draft.route === "route-2") return ["surgut-demo-loop"];
+  return catalog.default_routes.slice(0, Math.max(1, draft.vehicles));
+}
+
+function vehicleTurns(catalog: SimCatalog, scenario: Scenario, vehicle: number) {
+  const starts = selectedStarts(scenario, catalog);
+  const first = catalog.routes.find((route) => route.route_id === starts[(vehicle - 1) % starts.length]);
+  if (!first || vehicle < 1 || scenario.vehicles < 1 || vehicle > scenario.vehicles) return [];
+  const next = catalog.routes.find((route) => route.route_id === first.next_route_id) ?? first;
+  const turns = Math.floor((scenario.trips - vehicle) / scenario.vehicles) + 1;
+  return Array.from({ length: Math.min(catalog.max_trips, turns) }, (_, i) => ({ route: i % 2 ? next : first, index: i + 1 }));
 }
 
 function NumberField({
@@ -67,10 +86,30 @@ function NumberField({
 export function Simulator() {
   const {
     draft, setDraft, run, simBundle, start, transport, setTransport, togglePlayback, duration,
-    cameraMode, selected, eventId, setEventId, playbackRate, setPlaybackRate, simLoading, simError, setSelected, setFocus,
+    cameraMode, selected, eventId, setEventId, playbackRate, setPlaybackRate, simLoading, simError, setSelected, setFocus, cancelRun,
   } = useSession();
-  const { open, close } = usePanels();
+  const { active: panel, open, close } = usePanels();
   const [editing, setEditing] = useState<ScenarioEvent | null>(null);
+  const [runningSince, setRunningSince] = useState<number | null>(null);
+  const [elapsed, setElapsed] = useState(0);
+  useEffect(() => {
+    if (runningSince === null) return;
+    const timer = window.setInterval(() => setElapsed(Math.floor((Date.now() - runningSince) / 1000)), 1000);
+    return () => window.clearInterval(timer);
+  }, [runningSince]);
+  const [catalog, setCatalog] = useState<SimCatalog | null>(null);
+  const [catalogError, setCatalogError] = useState("");
+  useEffect(() => {
+    const request = new AbortController();
+    fetch("/api/sim/catalog", { signal: request.signal })
+      .then(async (response) => {
+        if (!response.ok) throw new Error("Каталог маршрутов SIM недоступен.");
+        setCatalog(await response.json());
+      })
+      .catch((error) => { if (!request.signal.aborted) setCatalogError(error.message); });
+    return () => request.abort();
+  }, []);
+  const starts = catalog ? selectedStarts(draft, catalog) : [];
   const active = run.source === "simulation" && Boolean(simBundle);
   const scenario = active ? run.scenario : draft;
   const time = active ? transport.seconds : 0;
@@ -81,7 +120,11 @@ export function Simulator() {
   }
   async function launch(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (!await start()) return;
+    setElapsed(0);
+    setRunningSince(Date.now());
+    const ok = await start();
+    setRunningSince(null);
+    if (!ok) return;
     if (cameraMode === "3F") close();
     else open("playback");
   }
@@ -91,6 +134,14 @@ export function Simulator() {
   ) {
     return <NumberField label={label} value={draft[key]} min={min} max={max} step={step}
       onChange={(value) => update(key, value ?? 0)} />;
+  }
+  function changeRoute(id: string, checked: boolean) {
+    const enabled = new Set(starts);
+    if (checked) enabled.add(id);
+    else enabled.delete(id);
+    const routes = catalog!.routes.map((route) => route.route_id).filter((route) => enabled.has(route));
+    const vehicles = Math.max(routes.length, draft.vehicles);
+    setDraft((previous) => ({ ...previous, routes, vehicles, trips: Math.max(vehicles, previous.trips) }));
   }
   function selectEvent(event: ScenarioEvent) {
     setEventId(event.id);
@@ -136,21 +187,46 @@ export function Simulator() {
   return (
     <>
       <PanelRail ids={cameraMode === "3F"
-        ? ["simulator", "scenario-events", "diagnostics", "legend"]
-        : ["simulator", "playback", "diagnostics", "legend"]} playing={transport.playing} />
-      <MapPanel id="simulator">
-        <form className="sim-panel" onSubmit={launch}>
+        ? ["simulator", "scenario-events", "stops", "diagnostics", "legend"]
+        : ["simulator", "playback", "stops", "diagnostics", "legend"]} playing={transport.playing} />
+      <MapPanel id="simulator" footer={<>
+        {simError && <p className="error" role="alert">{simError}</p>}
+        <button className="primary full" form="sim-run-form" type="submit" disabled={simLoading || !catalog || starts.length === 0}>
+          {simLoading ? "Выполняется расчёт SIM…" : simBundle?.id === "local" ? "Пересчитать симуляцию" : "Запустить симуляцию"}
+        </button>
+        {runningSince !== null && simLoading && <div className="sim-run-status">
+          <small role="status">Прошло {elapsed} с</small>
+          <button type="button" className="text-button" onClick={cancelRun}>Отменить расчёт</button>
+        </div>}
+      </>}>
+        <form className="sim-panel" id="sim-run-form" onSubmit={launch}>
+          <p className="panel-intro">Настрой выпуск и сбои. После расчёта автобусы появятся на карте.</p>
+          {catalogError && <p className="error" role="alert">{catalogError}</p>}
+          {catalog ? <fieldset className="route-choices">
+            <legend>Направления первого выезда <span>{starts.length} из {catalog.routes.length}</span></legend>
+            {catalog.routes.map((route) => {
+              const index = starts.indexOf(route.route_id);
+              const count = index < 0 ? 0 : Math.max(0, Math.ceil((draft.vehicles - index) / starts.length));
+              return <label key={route.route_id} className="route-choice">
+                <input type="checkbox" checked={index !== -1} disabled={index !== -1 && starts.length === 1}
+                  onChange={(event) => changeRoute(route.route_id, event.target.checked)} />
+                <span><b>{route.number}</b><small>{route.label}</small></span>
+                {count > 0 && <small>{count} авт.</small>}
+              </label>;
+            })}
+            {starts.some((id) => id !== "surgut-demo-loop") && draft.trips > draft.vehicles &&
+              <small className="muted">Следующий рейс № 10 начинается с конечной предыдущего.</small>}
+          </fieldset> : !catalogError && <p className="muted" role="status">Загружаем маршруты…</p>}
+          {catalog && <div className="fleet-presets" aria-label="Размеры парка">
+            {[4, 100, catalog.max_vehicles].map((size) => <button type="button" key={size}
+              className="secondary" onClick={() => setDraft((previous) => ({
+                ...previous, vehicles: size, trips: size === 4 ? 4 : size * 2,
+                headway_s: size === 4 ? 20 : size === 100 ? 5 : 8,
+              }))}>{size} авт.</button>)}
+          </div>}
           <div className="config">
-            <label className="dialog-field sim-wide">
-              <span>Маршруты</span>
-              <select aria-label="Маршруты" value={draft.route} onChange={(event) => update("route", event.target.value)}>
-                <option value="mixed">№ 10 и № 2</option>
-                <option value="route-10">№ 10 · в обе стороны</option>
-                <option value="route-2">№ 2 · кольцевой</option>
-              </select>
-            </label>
-            {numeric("vehicles", "Автобусы", 1, 120, 1)}
-            {numeric("trips", "Рейсы", draft.vehicles, 240, 1)}
+            {numeric("vehicles", "Автобусы", Math.max(1, starts.length), catalog?.max_vehicles ?? 200, 1)}
+            {numeric("trips", "Рейсы", draft.vehicles, catalog?.max_trips ?? 400, 1)}
             {numeric("headway_s", "Интервал выпуска, с", 1, 1800)}
             {numeric("sample_interval_s", "Шаг телеметрии, с", 1, 600)}
             <label className="dialog-field"><span>Дата</span>
@@ -209,10 +285,6 @@ export function Simulator() {
             })}>
             <Plus size={16} /> Добавить событие
           </button>
-          {simError && <p className="error" role="alert">{simError}</p>}
-          <button className="primary full" type="submit" disabled={simLoading}>
-            {simLoading ? "Рассчитываем…" : simBundle?.id === "local" ? "Пересчитать симуляцию" : "Запустить симуляцию"}
-          </button>
           {active && (
             <div className="exports">
               <Link href="/monitoring" className="secondary full">Открыть мониторинг</Link>
@@ -233,13 +305,24 @@ export function Simulator() {
           )}
         </form>
       </MapPanel>
-      {cameraMode === "3F"
+      {cameraMode === "3F" && panel !== "simulator"
         ? <div className="glass chase-playback" aria-label="Воспроизведение">{playback}</div>
-        : <MapPanel id="playback">{playback}</MapPanel>}
+        : <MapPanel id="playback">
+          {playback}
+          {simBundle && <div className="sim-run-result">
+            <span>{simBundle.meta.vehicles} автобусов · {simBundle.meta.trips} рейсов · {simBundle.meta.deliveries.toLocaleString("ru-RU")} доставок</span>
+            {simBundle.meta.vehicles >= 100 && <button className="secondary" type="button" onClick={() => {
+              setTransport({ seconds: simBundle.meta.peak_at_s + PRESENTATION_BUFFER_S, playing: true });
+              setFocus({ position: simBundle.center });
+            }}>К пику выпуска</button>}
+            <Link href="/monitoring" className="secondary">Открыть мониторинг</Link>
+            <Link href="/trips" className="secondary">Проверить рейс</Link>
+          </div>}
+        </MapPanel>}
       <MapPanel id="diagnostics"><GpsDetails /></MapPanel>
       <VehiclePanel />
       <ScenarioEventsPanel />
-      {editing && <EventEditor event={editing} count={draft.vehicles}
+      {editing && catalog && <EventEditor event={editing} scenario={draft} catalog={catalog}
         onCancel={() => setEditing(null)}
         onSave={(event) => {
           update("events", draft.events.some((item) => item.id === event.id)
@@ -251,10 +334,12 @@ export function Simulator() {
   );
 }
 
-function EventEditor({ event, count, onCancel, onSave }: {
-  event: ScenarioEvent; count: number; onCancel: () => void; onSave: (event: ScenarioEvent) => void;
+function EventEditor({ event, scenario, catalog, onCancel, onSave }: {
+  event: ScenarioEvent; scenario: Scenario; catalog: SimCatalog;
+  onCancel: () => void; onSave: (event: ScenarioEvent) => void;
 }) {
   const [draft, setDraft] = useState(event);
+  const [roadInput, setRoadInput] = useState(() => (event.parameters.road_ids as string[] | undefined)?.join("\n") ?? "");
   function parameter(name: string, value: ScenarioEvent["parameters"][string] | undefined) {
     setDraft((previous) => {
       const parameters = { ...previous.parameters };
@@ -265,28 +350,57 @@ function EventEditor({ event, count, onCancel, onSave }: {
   }
   const numeric: ReactNode[] = eventFields[draft.kind].map(([name, label, initial, min, max]) => (
     <NumberField key={name} label={label} min={min} max={max}
-      step={name.endsWith("_index") || name === "trip_number" ? 1 : "any"}
       optional={initial === undefined} value={draft.parameters[name] as number | undefined}
       onChange={(value) => parameter(name, value)} />
   ));
   const stopGo = draft.parameters.stop_go as { move_s: number; stop_s: number } | undefined;
   const spoof = draft.parameters.position as number[] | undefined;
+  const isDetour = draft.kind === "shortcut" || draft.kind === "route_deviation";
+  const requiresTrip = isDetour || draft.kind === "stop_pass_through" || draft.kind === "departure_offset";
+  const alternative = isDetour && catalog.alternatives.find((item) => item.id === draft.parameters.alternative);
+  const turns = vehicleTurns(catalog, scenario, draft.vehicle)
+    .filter(({ route }) => !alternative || route.route_id === alternative.route_id);
+  const ordinal = Number(draft.parameters.trip_number ?? (requiresTrip ? 1 : 0));
+  const selectedTurn = turns[ordinal - 1];
+  const stops = selectedTurn?.route.stops.slice(1) ?? [];
+  const isCustom = isDetour && !alternative;
+  const roads = roadInput.trim().split(/[\s,]+/).filter(Boolean);
+  const invalidRoad = roads.find((id) => !catalog.roads.includes(id));
+  const canUseRoadInput = isCustom || (draft.kind === "traffic" && !draft.parameters.shared_corridor);
+  function save(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const parameters = { ...draft.parameters };
+    if (canUseRoadInput && roads.length) parameters.road_ids = roads;
+    else delete parameters.road_ids;
+    if (isDetour && alternative) {
+      delete parameters.leg_index;
+      delete parameters.end_leg_index;
+    }
+    if (isCustom) parameters.leg_index ??= 0;
+    onSave({ ...draft, parameters });
+  }
   return (
     <Dialog title="Событие сценария" onClose={onCancel}>
-      <form className="event-editor" onSubmit={(e) => { e.preventDefault(); onSave(draft); }}>
+      <form className="event-editor" onSubmit={save}>
         <label className="dialog-field"><span>Тип события</span>
           <select aria-label="Тип события" value={draft.kind} onChange={(e) => {
             const kind = e.target.value as ScenarioKind;
             setDraft({ ...draft, kind, vehicle: draft.vehicle || 1, parameters: defaultEventParams(kind) });
+            setRoadInput("");
           }}>
             {(Object.keys(eventFields) as ScenarioKind[]).map((kind) => <option key={kind} value={kind}>{labels[kind]}</option>)}
           </select>
         </label>
         <div className="config">
           <label className="dialog-field sim-wide"><span>Автобус события</span>
-            <select aria-label="Автобус события" value={draft.vehicle} onChange={(e) => setDraft({ ...draft, vehicle: Number(e.target.value) })}>
+            <select aria-label="Автобус события" value={draft.vehicle} onChange={(e) => {
+              const parameters = { ...draft.parameters };
+              delete parameters.trip_number;
+              if (draft.kind === "stop_pass_through") parameters.stop_index = 1;
+              setDraft({ ...draft, vehicle: Number(e.target.value), parameters });
+            }}>
               {draft.kind === "traffic" && <option value={0}>Все автобусы</option>}
-              {Array.from({ length: Math.min(120, count) }, (_, index) => (
+              {Array.from({ length: Math.min(catalog.max_vehicles, scenario.vehicles) }, (_, index) => (
                 <option key={index + 1} value={index + 1}>{eventVehicle({ ...draft, vehicle: index + 1 })}</option>
               ))}
             </select>
@@ -304,15 +418,60 @@ function EventEditor({ event, count, onCancel, onSave }: {
                 onChange={(value) => parameter("position", [spoof[0], value ?? 0])} />
             </>
           )}
-          {(draft.kind === "shortcut" || draft.kind === "route_deviation") && (
-            <label className="dialog-field sim-wide"><span>Вариант маршрута № 10</span>
-              <select value={String(draft.parameters.alternative)} onChange={(e) => parameter("alternative", e.target.value)}>
-                {draft.kind === "route_deviation" && <option value="museum">Объезд у Музейного центра</option>}
-                <option value="gazprom">Минуя остановку «Газпром»</option>
+          {isDetour && (
+            <label className="dialog-field sim-wide"><span>Вариант объезда</span>
+              <select value={String(draft.parameters.alternative ?? "")} onChange={(e) => {
+                const parameters = { ...draft.parameters };
+                delete parameters.trip_number;
+                if (e.target.value) parameters.alternative = e.target.value;
+                else parameters.leg_index ??= 0;
+                if (!e.target.value) delete parameters.alternative;
+                setDraft({ ...draft, parameters });
+              }}>
+                {catalog.alternatives.filter((item) => draft.kind !== "shortcut" || item.id === "gazprom").map((item) =>
+                  <option value={item.id} key={item.id}>{item.label}</option>)}
+                <option value="">Своя последовательность участков</option>
               </select>
             </label>
           )}
+          {draft.vehicle > 0 && <>
+            <label className="dialog-field sim-wide"><span>Рейс автобуса</span>
+              <select required={requiresTrip} value={selectedTurn ? ordinal : ""} onChange={(event) => {
+                const parameters = { ...draft.parameters };
+                if (event.target.value) parameters.trip_number = Number(event.target.value);
+                else delete parameters.trip_number;
+                if (draft.kind === "stop_pass_through") parameters.stop_index = 1;
+                setDraft({ ...draft, parameters });
+              }}>
+                <option value="" disabled={requiresTrip}>
+                  {requiresTrip ? turns.length ? "Выбери рейс" : "У автобуса нет такого рейса" : "Все рейсы автобуса"}
+                </option>
+                {turns.map((turn, i) => <option key={turn.index} value={i + 1}>
+                  {turn.index} · {turn.route.number} · {turn.route.label}
+                </option>)}
+              </select>
+            </label>
+            {draft.kind === "stop_pass_through" && stops.length > 0 && <label className="dialog-field sim-wide">
+              <span>Остановка, которую пропустит автобус</span>
+              <select value={Number(draft.parameters.stop_index ?? 1)} required
+                onChange={(event) => parameter("stop_index", Number(event.target.value))}>
+                {stops.map((stop, i) => <option key={i} value={i + 1}>{i + 1}. {stop.name}</option>)}
+              </select>
+            </label>}
+          </>}
+          {isCustom && <>
+            <NumberField label="Первый отрезок плана (с 0)" value={Number(draft.parameters.leg_index ?? 0)} min={0} step={1}
+              onChange={(value) => parameter("leg_index", value)} />
+            <NumberField label="Последний отрезок плана" value={draft.parameters.end_leg_index as number | undefined}
+              min={Number(draft.parameters.leg_index ?? 0)} step={1} optional onChange={(value) => parameter("end_leg_index", value)} />
+          </>}
         </div>
+        {canUseRoadInput && <label className="dialog-field road-ids-field">
+          <span>{isCustom ? "Участки объезда по порядку" : "Участки затора (если нужен один коридор)"}</span>
+          <textarea value={roadInput} rows={2} required={isCustom} placeholder="ID из карты SIM, по одному на строку"
+            onChange={(event) => setRoadInput(event.target.value)} />
+          {invalidRoad && <small className="danger">Участок {invalidRoad} отсутствует в карте SIM.</small>}
+        </label>}
         {draft.kind === "traffic" && <>
           <label className="sim-checkbox"><input type="checkbox" checked={Boolean(draft.parameters.shared_corridor)}
             onChange={(e) => parameter("shared_corridor", e.target.checked || undefined)} /> Коридор улицы 30 лет Победы</label>
@@ -325,7 +484,8 @@ function EventEditor({ event, count, onCancel, onSave }: {
               onChange={(value) => parameter("stop_go", { ...stopGo, stop_s: value ?? 0 })} />
           </div>}
         </>}
-        <button className="primary full" type="submit">Сохранить событие</button>
+        <button className="primary full" type="submit"
+          disabled={(requiresTrip && !selectedTurn) || (canUseRoadInput && Boolean(invalidRoad))}>Сохранить событие</button>
       </form>
     </Dialog>
   );

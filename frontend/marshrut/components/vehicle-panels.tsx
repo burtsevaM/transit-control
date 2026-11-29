@@ -146,7 +146,7 @@ export function VehiclePanel() {
               {pill.detail ? " · " + pill.detail : ""}
             </span>
           </p>
-          {simBus?.math && (
+          {simBus && (run.source === "import" || cursor >= simBus.end_s) && (
             <p className="muted confirmed-arrival">
               Оценка рейса:{" "}
               {simBus.math.verdict === "pass"

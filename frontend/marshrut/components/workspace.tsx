@@ -39,7 +39,8 @@ import type { AtmospherePreset, SimBundle, SimDatasetId } from "@/lib/sim-types"
 import { SessionProvider, useSession, type CameraMode } from "./session";
 import { CameraPicker } from "./camera-picker";
 import { ImportDialog, ScenarioLibrary } from "./dialogs";
-import { MapPanel, PanelProvider, usePanels } from "./panels";
+import { defaultPanel, MapPanel, PanelProvider, usePanels } from "./panels";
+import { collectStops, StopPanel, type MapStop } from "./stops";
 
 const MapScene = dynamic(() => import("./map-scene"), { ssr: false });
 const navigation = [
@@ -72,6 +73,11 @@ type ShowcaseJump = {
 
 function showcaseJumps(bundle: SimBundle): ShowcaseJump[] {
   const jumps: ShowcaseJump[] = [];
+  if (bundle.meta.vehicles >= 100) {
+    jumps.push({ id: "fleet-peak", label: "Пик выпуска",
+      second: Math.min(bundle.meta.duration_s, bundle.meta.peak_at_s + PRESENTATION_BUFFER_S),
+      focus: bundle.center });
+  }
   const jam = bundle.traffic[0];
   if (jam) {
     const line = jam.coordinates[0];
@@ -107,7 +113,7 @@ export function Workspace({ children }: { children: ReactNode }) {
 }
 function Shell({ children }: { children: ReactNode }) {
   const page = usePathname();
-  const { close, open } = usePanels();
+  const { active: panel, close, open } = usePanels();
   const {
     cameraMode,
     setCameraMode,
@@ -131,6 +137,11 @@ function Shell({ children }: { children: ReactNode }) {
     simBundle,
     atmosphere,
     setAtmosphere,
+    showPlan,
+    setShowPlan,
+    showGps,
+    setShowGps,
+    setRouteFilter,
     showQaTruth,
     setShowQaTruth,
     showDevTools,
@@ -142,7 +153,14 @@ function Shell({ children }: { children: ReactNode }) {
     fps,
   } = useSession();
   const [layersOpen, setLayersOpen] = useState(false);
+  const [stopSelection, setStopSelection] = useState<{ runId: string; stopId: string } | null>(null);
   const layersMenuRef = useRef<HTMLDivElement>(null);
+  const layersButtonRef = useRef<HTMLButtonElement>(null);
+  const workspaceRef = useRef<HTMLDivElement>(null);
+  const dockRef = useRef<HTMLElement>(null);
+  const stops = useMemo(() => collectStops(simBundle?.routes ?? []), [simBundle]);
+  const selectedStop = stopSelection?.runId === simBundle?.run_id
+    ? stops.find((stop) => stop.id === stopSelection?.stopId) : undefined;
 
   useEffect(() => {
     if (!layersOpen) return;
@@ -152,7 +170,10 @@ function Shell({ children }: { children: ReactNode }) {
       }
     }
     function handleKeyDown(event: KeyboardEvent) {
-      if (event.key === "Escape") setLayersOpen(false);
+      if (event.key !== "Escape") return;
+      event.preventDefault();
+      setLayersOpen(false);
+      layersButtonRef.current?.focus({ preventScroll: true });
     }
     document.addEventListener("pointerdown", handlePointerDown);
     document.addEventListener("keydown", handleKeyDown);
@@ -164,17 +185,20 @@ function Shell({ children }: { children: ReactNode }) {
   const selectOnMap = useCallback(
     (id: string) => {
       setSelected(id);
+      if (cameraMode !== "3F" && page !== "/trips") open("vehicle");
     },
-    [setSelected],
+    [setSelected, open, cameraMode, page],
   );
   const clearSelection = useCallback(() => {
     if (cameraMode !== "3F" && page !== "/trips") setSelected("");
   }, [cameraMode, page, setSelected]);
   const overview = useRef<CameraMode>("3D");
+  const previousPage = useRef(page);
   useEffect(() => {
     if (cameraMode !== "3F") overview.current = cameraMode;
-    if (cameraMode === "3F" && page === "/trips")
+    if (cameraMode === "3F" && (page === "/trips" || (page === "/simulator" && page !== previousPage.current)))
       setCameraMode(overview.current);
+    previousPage.current = page;
   }, [cameraMode, page, setCameraMode]);
   function switchCamera(mode: CameraMode) {
     if (mode === "3F") {
@@ -182,6 +206,16 @@ function Shell({ children }: { children: ReactNode }) {
       close();
     }
     setCameraMode(mode);
+  }
+  function chooseStop(stop: MapStop | undefined, locateStop: boolean) {
+    setStopSelection(stop && simBundle ? { runId: simBundle.run_id, stopId: stop.id } : null);
+    if (!stop) return;
+    open("stops");
+    if (locateStop || cameraMode === "3F") {
+      if (cameraMode === "3F") setCameraMode("3D");
+      setRouteFilter("");
+      setFocus({ position: stop.position });
+    }
   }
   const current = lastPoint(selectedRows ?? [], cursor);
   const canFollow = Boolean(selected && current) && page !== "/trips";
@@ -209,11 +243,26 @@ function Shell({ children }: { children: ReactNode }) {
   const showMonitoringDock =
     page === "/monitoring" &&
     run.source === "simulation";
+  useEffect(() => {
+    const shell = workspaceRef.current;
+    const dock = dockRef.current;
+    if (!showMonitoringDock || !shell || !dock) return;
+    const update = () => shell.style.setProperty("--sim-dock-clearance",
+      `${Math.ceil(window.innerHeight - dock.getBoundingClientRect().top) + 10}px`);
+    const observer = new ResizeObserver(update);
+    observer.observe(dock);
+    window.addEventListener("resize", update);
+    update();
+    return () => {
+      observer.disconnect();
+      window.removeEventListener("resize", update);
+      shell.style.removeProperty("--sim-dock-clearance");
+    };
+  }, [showMonitoringDock]);
 
   const tripDateLabel = useMemo(() => {
-    if (!simBundle?.meta.start_at) return "28 ноября 2026";
-    const parsed = Date.parse(simBundle.meta.start_at);
-    if (!Number.isFinite(parsed)) return "28 ноября 2026";
+    const parsed = Date.parse(simBundle?.meta.start_at ?? "");
+    if (!Number.isFinite(parsed)) return "";
     return new Intl.DateTimeFormat("ru-RU", {
       timeZone: "Asia/Yekaterinburg",
       day: "numeric",
@@ -223,9 +272,12 @@ function Shell({ children }: { children: ReactNode }) {
   }, [simBundle]);
 
   return (
-    <div className="workspace">
+    <div className="workspace" ref={workspaceRef}>
       <MapScene
         page={page}
+        stops={stops}
+        selectedStop={panel === "stops" ? selectedStop : undefined}
+        onStopSelect={(id) => chooseStop(stops.find((stop) => stop.id === id), false)}
         onVehicleSelect={selectOnMap}
         onMapClear={clearSelection}
       />
@@ -243,11 +295,13 @@ function Shell({ children }: { children: ReactNode }) {
               <button
                 key={id}
                 type="button"
+                aria-label={label}
                 aria-pressed={datasetId === id}
                 disabled={simLoading && datasetId === id}
                 onClick={() => setDatasetId(id)}
               >
-                {label}
+                {id === "surgut-showcase" ? <span><span className="dataset-city">Сургут · </span>Обзор</span>
+                  : <span>100 <span className="dataset-vehicles">автобусов</span><span className="dataset-compact">авт.</span></span>}
               </button>
             ))}
           </div>
@@ -289,6 +343,11 @@ function Shell({ children }: { children: ReactNode }) {
               key={href}
               href={href}
               aria-current={page === href ? "page" : undefined}
+              onClick={() => {
+                const target = defaultPanel(href);
+                if (target) open(target, href);
+                setLayersOpen(false);
+              }}
             >
               {title}
             </Link>
@@ -303,6 +362,7 @@ function Shell({ children }: { children: ReactNode }) {
                 (cameraMode === "3F" ? " active" : "")
               }
               aria-pressed={cameraMode === "3F"}
+              aria-label="За автобусом"
               onClick={() =>
                 switchCamera(cameraMode === "3F" ? overview.current : "3F")
               }
@@ -315,52 +375,39 @@ function Shell({ children }: { children: ReactNode }) {
             <button
               type="button"
               className="glass capsule"
+              aria-label="Сценарии"
               onClick={() => setOverlay("library")}
             >
               <Layers3 size={16} />
               <span>Сценарии</span>
             </button>
-          ) : page === "/trips" ? (
+          ) : page === "/trips" && tripDateLabel ? (
             <span className="glass capsule">
               <Clock3 size={16} />
-              <span>{tripDateLabel}</span>
+              <span className="trip-date-label">{tripDateLabel}</span>
             </span>
-          ) : (
+          ) : page !== "/trips" ? (
             <button
               type="button"
               className="glass capsule"
+              aria-label="Загрузить GPS-трек"
               onClick={() => setOverlay("import")}
             >
               <Upload size={15} />
               <span>Трек</span>
             </button>
-          )}
-          {(simLoading || simError) && (
-            <span
-              className="glass capsule online live-badge"
-              role={simError ? "alert" : "status"}
-              title={simError || undefined}
-            >
-              <i
-                className={
-                  "dot " +
-                  (simError ? "red" : simLoading ? "warn" : "success")
-                }
-              />
-              {simError ? (
-                <span>Ошибка</span>
-              ) : <span>Рассчитываем…</span>}
-            </span>
-          )}
+          ) : null}
           <div className="layers-menu" ref={layersMenuRef}>
             <button
               type="button"
+              ref={layersButtonRef}
               className={
                 "glass capsule layers-btn" +
                 (layersOpen || showQaTruth || showDevTools ? " active" : "")
               }
               aria-expanded={layersOpen}
               aria-haspopup="dialog"
+              aria-controls="map-layer-settings"
               onClick={() => setLayersOpen((open) => !open)}
             >
               <SlidersHorizontal size={15} aria-hidden="true" />
@@ -370,13 +417,23 @@ function Shell({ children }: { children: ReactNode }) {
               <div
                 className="glass layers-popover"
                 role="dialog"
+                id="map-layer-settings"
                 aria-label="Настройки слоёв карты"
               >
-                <p className="layers-popover-title">Слои и отображение</p>
+                <label className="layers-toggle-row">
+                  <span><b>План маршрута</b><small>Линии плана на карте</small></span>
+                  <input type="checkbox" className="glass-toggle" checked={showPlan}
+                    onChange={(event) => setShowPlan(event.target.checked)} />
+                </label>
+                <label className="layers-toggle-row">
+                  <span><b>GPS-трек</b><small>Доставленные точки выбранного автобуса</small></span>
+                  <input type="checkbox" className="glass-toggle" checked={showGps}
+                    onChange={(event) => setShowGps(event.target.checked)} />
+                </label>
                 <label className="layers-toggle-row">
                   <span>
                     <b>Эталон маршрута</b>
-                    <small>Показать эталонную траекторию движения</small>
+                    <small>Траектория SIM для сверки QA</small>
                   </span>
                   <input
                     type="checkbox"
@@ -423,8 +480,10 @@ function Shell({ children }: { children: ReactNode }) {
           (showMonitoringDock ? " has-sim-dock" : "")
         }
       >
+        {simLoading && page !== "/simulator" && <p className="glass initial-run-error" role="status">SIM рассчитывает прогон…</p>}
         {simError && !simBundle && !simLoading && <p className="glass initial-run-error" role="alert">{simError}</p>}
         {children}
+        <StopPanel stops={stops} selected={selectedStop} onChoose={(stop) => chooseStop(stop, true)} />
         <MapPanel id="legend">
           <div className="legend" aria-label="Обозначения маршрута">
             <span>
@@ -446,6 +505,7 @@ function Shell({ children }: { children: ReactNode }) {
         <section
           className="glass sim-dock"
           aria-label="Управление воспроизведением"
+          ref={dockRef}
         >
           <div className="sim-dock-main">
             <button

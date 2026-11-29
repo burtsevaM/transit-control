@@ -54,6 +54,7 @@ export type Scenario = {
   headway_s: number;
   sample_interval_s: number;
   route: string;
+  routes?: string[];
   date: string;
   start: string;
   seed: number;

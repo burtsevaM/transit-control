@@ -31,7 +31,7 @@ import {
   activeSimTrips, hydrateRun, PRESENTATION_BUFFER_S, simBundleToSessionData, simBusToReport, simTripRows, tripPosition, truthRows,
 } from "@/lib/sim-adapter";
 import { replaySecond, resumeSecond, type ReplayClock } from "@/lib/replay-clock";
-import type { BusFrontAxis, BusModelPreset } from "@/lib/bus-models";
+import { DEFAULT_BUS_MODEL_ID, type BusFrontAxis, type BusModelPreset } from "@/lib/bus-models";
 import type {
   AtmospherePreset,
   SimBundle,
@@ -178,6 +178,9 @@ function useSessionState() {
   const [simBundle, setSimBundle] = useState<SimBundle | null>(null);
   const [cartography, setCartography] = useState<SimCartography | null>(null);
   const [atmosphere, setAtmosphere] = useState<AtmospherePreset>("day");
+  const [showPlan, setShowPlan] = useState(true);
+  const [showGps, setShowGps] = useState(true);
+  const [routeFilter, setRouteFilter] = useState("");
   const [showQaTruth, setShowQaTruth] = useState(false);
   const [qaResult, setQaResult] = useState<SimTruth | null>(null);
   const [qaError, setQaError] = useState("");
@@ -188,7 +191,7 @@ function useSessionState() {
   const [fps, setFps] = useState(0);
 
   const [defaultBusModelId, setDefaultBusModelId] =
-    useState("surgut-glb");
+    useState(DEFAULT_BUS_MODEL_ID);
   const [busModelOverrides, setBusModelOverrides] = useState<
     Record<string, string>
   >({});
@@ -333,6 +336,7 @@ function useSessionState() {
     const selectedId = saved?.selected && data.fleet[saved.selected] ? saved.selected : data.initialSelected;
 
     setSimBundle(bundle);
+    setRouteFilter("");
     setRun({ scenario: data.scenario, fleet: data.fleet, start: data.start, source });
     if (bundle.settings) setDraft(bundle.settings);
     setDatasetIdState(bundle.id === "import" ? "local" : bundle.id);
@@ -430,6 +434,10 @@ function useSessionState() {
   ), [selectedSimBus, selectedRows, cursor, report, selectedRoute, run.scenario.threshold]);
 
   const start = useCallback(() => requestRun({ settings: draft }), [draft, requestRun]);
+  const cancelRun = useCallback(() => {
+    runningRequest.current?.abort();
+    setSimLoading(false);
+  }, []);
   const setDatasetId = useCallback((id: SimDatasetId) => {
     if (id !== "local") void requestRun({ preset: id });
   }, [requestRun]);
@@ -479,6 +487,7 @@ function useSessionState() {
     qaEvents,
     qaError,
     start,
+    cancelRun,
     importRun,
     datasetId,
     setDatasetId,
@@ -486,6 +495,12 @@ function useSessionState() {
     cartography,
     atmosphere,
     setAtmosphere,
+    showPlan,
+    setShowPlan,
+    showGps,
+    setShowGps,
+    routeFilter,
+    setRouteFilter,
     showQaTruth,
     setShowQaTruth,
     showDevTools,

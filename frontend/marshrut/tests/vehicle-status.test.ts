@@ -3,9 +3,11 @@ import { test } from "node:test";
 import * as THREE from "three";
 import { normalizeBusModelRoot } from "../lib/bus-models.ts";
 import {
-  compileRoutePath, distanceAtTime, resolveBusHeadwaySpacing, sampleRouteAtArcLength,
-  smoothDamp, turnSignal, type BusMotionCache, type HeadwayAdjustableBus,
+  compileRoutePath, distanceAtTime, extractForwardPath, resolveBusHeadwaySpacing, sampleRouteAtArcLength,
+  sampleSmoothSimBusPose, smoothDamp, turnSignal, type BusMotionCache, type HeadwayAdjustableBus,
 } from "../components/map-motion.ts";
+import type { SimBusTrip } from "../lib/sim-types.ts";
+import { meters } from "../lib/telemetry.ts";
 import { classifyStatus } from "../lib/vehicle-status.ts";
 
 const path = compileRoutePath([[73.400, 61.25], [73.402, 61.25], [73.402, 61.251]])!;
@@ -18,6 +20,25 @@ test("поворот сохраняет плавность курса кадр �
     assert.ok(Math.hypot(next.x - last.x, next.z - last.z) < 0.3);
     last = next;
   }
+});
+
+test("лента на внутренней стороне поворота сохраняет 45 метров по полосе", () => {
+  const points = extractForwardPath(path, 84, 45, 2.25, 4.35);
+  const length = points.slice(1).reduce((sum, next, i) => sum + meters(points[i], next), 0);
+  assert.ok(Math.abs(length - 45) < 0.02);
+});
+
+test("автобус не перескакивает при переходе с плана на объезд", () => {
+  const main = compileRoutePath([[73.40, 61.25], [73.41, 61.25]])!;
+  const alternate = compileRoutePath([[73.401, 61.25], [73.401, 61.252]])!;
+  const bus = {
+    mx: [0, 7, 14], rx: [0, 7, 14], lon: [73.4005, 73.401, 73.401],
+    lat: [61.25, 61.25, 61.2505], spd: [25, 25, 25], hdg: [90, 90, 0],
+    outside: [], flg: [0, 0, 0], end_s: 40,
+  } as unknown as SimBusTrip;
+  const sample = (time: number) => sampleSmoothSimBusPose(bus, time, 20, main, 4.35, [alternate])!;
+  const before = sample(6.999), after = sample(7.001);
+  assert.ok(meters([before.lon, before.lat], [after.lon, after.lat]) < 0.05);
 });
 
 test("интегратор пути сохраняет скорости на концах и строго двигается вперёд", () => {

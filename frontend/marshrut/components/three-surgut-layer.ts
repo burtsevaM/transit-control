@@ -319,7 +319,7 @@ function buildRibbonGeometry(
 type InstancedBusPart = {
   mesh: THREE.InstancedMesh;
   material: THREE.MeshStandardMaterial;
-  role: "headlamp" | "taillamp" | "brake" | "left" | "right" | "display" | "other";
+  role: "headlamp" | "taillamp" | "brake" | "left" | "right" | "left-off" | "right-off" | "display" | "other";
 };
 
 type LoadedBusModel = {
@@ -413,6 +413,19 @@ function extractInstancedPartsFromRoot(
       lamp.frustumCulled = false;
       lamp.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
       parts.push({ mesh: lamp, material: brake, role: "brake" });
+    }
+    if ((role === "left" || role === "right") && name.includes("indicator_")) {
+      const off = mat.clone();
+      off.emissiveIntensity = 0;
+      off.color.multiplyScalar(0.55);
+      const lens = new THREE.InstancedMesh(geom.clone(), off, MAX_BUSES);
+      lens.count = 0;
+      lens.visible = false;
+      lens.frustumCulled = false;
+      lens.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+      mat.emissive.setHex(0xe47617);
+      mat.emissiveIntensity = 1.6;
+      parts.push({ mesh: lens, material: off, role: role === "left" ? "left-off" : "right-off" });
     }
   });
 
@@ -797,6 +810,11 @@ export class ThreeSurgutLayer implements CustomLayerInterface {
     for (const p of DEFAULT_BUS_MODELS) {
       this.knownPresets.set(p.id, p);
       activeIds.add(p.id);
+      if (p.detailUrl) {
+        const detailId = p.id + ":detail";
+        this.knownPresets.set(detailId, { ...p, id: detailId, url: p.detailUrl });
+        activeIds.add(detailId);
+      }
     }
     for (const p of config.customModels) {
       this.knownPresets.set(p.id, p);
@@ -818,7 +836,6 @@ export class ThreeSurgutLayer implements CustomLayerInterface {
 
   setBuses(buses: RenderBusState[]) {
     this.buses = buses;
-    this.syncBusInstances();
   }
 
   /**
@@ -914,12 +931,11 @@ export class ThreeSurgutLayer implements CustomLayerInterface {
       renderOrder: number;
     }> = [
       {
-        // Wide, clean, smoothly rounded planned route line (~5.5m wide, matte royal blue)
         lines: corridors.planned,
         color: 0x537b9e,
-        halfWidth: 2.3,
+        halfWidth: 0.8,
         y: 0.12,
-        opacity: 0.38,
+        opacity: 0.44,
         dashed: 0,
         renderOrder: 3,
       },
@@ -1106,6 +1122,7 @@ export class ThreeSurgutLayer implements CustomLayerInterface {
     }
     for (const id of needed) {
       this.ensureModelLoaded(id);
+      if (this.knownPresets.has(id + ":detail")) this.ensureModelLoaded(id + ":detail");
     }
   }
 
@@ -1159,7 +1176,7 @@ export class ThreeSurgutLayer implements CustomLayerInterface {
       (gltf) => {
         if (this.disposed || this.modelRegistry.get(modelId) !== entry) return;
         try {
-          const normalized = normalizeBusModelRoot(gltf.scene, 12.0, preset?.front);
+          const normalized = normalizeBusModelRoot(gltf.scene, preset?.lengthM ?? 12, preset?.front);
           if (modelId === "surgut-glb") attachTurnSignals(normalized);
           const parts = extractInstancedPartsFromRoot(
             normalized,
@@ -1220,9 +1237,12 @@ export class ThreeSurgutLayer implements CustomLayerInterface {
     );
   }
 
-  private resolveReadyModelId(vehicleId: string): string {
+  private resolveReadyModelId(vehicleId: string, selected: boolean): string {
     const desired =
       this.busModelOverrides[vehicleId] || this.defaultBusModelId;
+    if (this.mode3d && selected && this.modelRegistry.get(desired + ":detail")?.status === "ready") {
+      return desired + ":detail";
+    }
     const loaded = this.modelRegistry.get(desired);
     if (loaded && loaded.status === "ready" && loaded.parts.length > 0) {
       return desired;
@@ -1231,7 +1251,12 @@ export class ThreeSurgutLayer implements CustomLayerInterface {
   }
 
   private syncBusInstances() {
-    const count = Math.min(this.buses.length, MAX_BUSES);
+    const bounds = this.map?.getBounds();
+    const visible = bounds ? this.buses.filter((bus) => (
+      bus.lon >= bounds.getWest() - 0.0006 && bus.lon <= bounds.getEast() + 0.0006 &&
+      bus.lat >= bounds.getSouth() - 0.0003 && bus.lat <= bounds.getNorth() + 0.0003
+    )) : this.buses;
+    const count = Math.min(visible.length, MAX_BUSES);
     this.hudScratch.length = 0;
     this.contactShadows.count = count;
     for (const model of this.modelRegistry.values()) {
@@ -1239,7 +1264,7 @@ export class ThreeSurgutLayer implements CustomLayerInterface {
     }
 
     for (let i = 0; i < count; i++) {
-      const bus = this.buses[i];
+      const bus = visible[i];
       const local = this.projection.lngLatToLocal(bus.lon, bus.lat);
       const rotY = ((90 - bus.headingDeg) * Math.PI) / 180;
 
@@ -1248,12 +1273,13 @@ export class ThreeSurgutLayer implements CustomLayerInterface {
       this.dummyObj.scale.set(1, 1, 1);
       this.dummyObj.updateMatrix();
 
-      const modelId = this.resolveReadyModelId(bus.id);
+      const modelId = this.resolveReadyModelId(bus.id, bus.selected);
       const model = this.modelRegistry.get(modelId);
       if (model) {
         for (const part of model.parts) {
           if ((part.role === "brake" && !bus.braking) || (part.role === "taillamp" && bus.braking) ||
-              (part.role === "left" && bus.indicator !== -1) || (part.role === "right" && bus.indicator !== 1)) continue;
+              (part.role === "left" && bus.indicator !== -1) || (part.role === "right" && bus.indicator !== 1) ||
+              (part.role === "left-off" && bus.indicator === -1) || (part.role === "right-off" && bus.indicator === 1)) continue;
           part.mesh.setMatrixAt(part.mesh.count++, this.dummyObj.matrix);
         }
       }
@@ -1287,7 +1313,7 @@ export class ThreeSurgutLayer implements CustomLayerInterface {
   }
 
   modelIdFor(vehicleId: string) {
-    return this.resolveReadyModelId(vehicleId);
+    return this.resolveReadyModelId(vehicleId, this.buses.some((bus) => bus.id === vehicleId && bus.selected));
   }
 
   private syncCameraFromMapLibre(options: CustomRenderMethodInput) {
@@ -1356,6 +1382,7 @@ export class ThreeSurgutLayer implements CustomLayerInterface {
 
     this.syncCameraFromMapLibre(options);
     this.syncSunShadowBox();
+    this.syncBusInstances();
 
     this.hudAtlas.setCameraBasis(this.camRight, this.camUp, this.camEye);
     this.hudAtlas.update(this.hudScratch, this.map.getZoom(), this.camEye, this.camera,

@@ -1,6 +1,7 @@
 import * as THREE from "three";
 import type { AtmospherePreset, SimCartography } from "@/lib/sim-types";
 import type { Coordinate } from "@/lib/telemetry";
+import { roundedRoadPath } from "@/lib/road-curve";
 
 type Pt2 = [number, number];
 
@@ -15,7 +16,7 @@ type RoadTheme = {
 
 const ROAD_THEMES: Record<AtmospherePreset, RoadTheme> = {
   day: {
-    asphalt: 0x585956,
+    asphalt: 0x605f5b,
     curb: 0xbfbab0,
     marking: 0xf4f6f8,
     markingOpacity: 0.92,
@@ -23,7 +24,7 @@ const ROAD_THEMES: Record<AtmospherePreset, RoadTheme> = {
     arrowOpacity: 0.9,
   },
   dusk: {
-    asphalt: 0x353d48,
+    asphalt: 0x424a55,
     curb: 0x6f7a88,
     marking: 0xd0d9e3,
     markingOpacity: 0.82,
@@ -31,7 +32,7 @@ const ROAD_THEMES: Record<AtmospherePreset, RoadTheme> = {
     arrowOpacity: 0.78,
   },
   night: {
-    asphalt: 0x242b35,
+    asphalt: 0x303844,
     curb: 0x4c5665,
     marking: 0x9aa7b8,
     markingOpacity: 0.72,
@@ -117,14 +118,6 @@ export function smoothPolyline(
   }
 
   return current;
-}
-
-function smoothEnuPolyline(
-  pts: Pt2[],
-  iterations = 2,
-  cornerRatio = 0.25,
-): Pt2[] {
-  return smoothPolyline(pts, iterations, cornerRatio);
 }
 
 /**
@@ -263,7 +256,10 @@ function createAsphaltTexture(): THREE.CanvasTexture | null {
       const micro = (r1 - 0.5) * 26 + (r2 - 0.5) * 14;
       // Subtle aggregate flecks
       const fleck = r1 > 0.965 ? 24 : r1 < 0.035 ? -20 : 0;
-      const v = Math.max(175, Math.min(255, Math.round(226 + micro + fleck)));
+      const u = 2 * Math.PI * x / size;
+      const v0 = 2 * Math.PI * y / size;
+      const aggregate = 4 * Math.cos(3 * u + 2 * v0) + 3 * Math.sin(4 * v0 - u) + 3 * Math.sin(9 * u + 11 * v0);
+      const v = Math.max(175, Math.min(255, Math.round(222 + micro + fleck + aggregate)));
       data[idx] = v;
       data[idx + 1] = v;
       data[idx + 2] = Math.min(255, v + 3);
@@ -566,48 +562,33 @@ function appendOrientedRect(
   );
 }
 
-/**
- * Push a circular/octagonal intersection apron at (cx, cz) with seamless world-space UVs.
- */
-function appendApronDisk(
-  positions: number[],
-  normals: number[],
-  uvs: number[],
-  cx: number,
-  cz: number,
-  radius: number,
-  y: number,
-  worldUvScale: number,
-) {
-  const sides = 16;
-  const cu = cx * worldUvScale;
-  const cv = cz * worldUvScale;
-  for (let i = 0; i < sides; i++) {
-    const a0 = (i / sides) * Math.PI * 2;
-    const a1 = ((i + 1) / sides) * Math.PI * 2;
-    const x0 = cx + Math.cos(a0) * radius;
-    const z0 = cz + Math.sin(a0) * radius;
-    const x1 = cx + Math.cos(a1) * radius;
-    const z1 = cz + Math.sin(a1) * radius;
-    pushHorizontalTri(
-      positions,
-      normals,
-      uvs,
-      cx,
-      cz,
-      cu,
-      cv,
-      x0,
-      z0,
-      x0 * worldUvScale,
-      z0 * worldUvScale,
-      x1,
-      z1,
-      x1 * worldUvScale,
-      z1 * worldUvScale,
-      y,
-    );
-  }
+function junctionEdges([x, z]: Pt2, arms: { end: Pt2; halfWidth: number }[]) {
+  const approaches = arms.map(({ end, halfWidth }) => {
+    const dx = end[0] - x, dz = end[1] - z;
+    const length = Math.hypot(dx, dz);
+    return { x: dx / length, z: dz / length, angle: Math.atan2(dz, dx), w: halfWidth, reach: Math.min(length, halfWidth + 6.5) };
+  }).sort((a, b) => a.angle - b.angle);
+  return approaches.map((before, i) => {
+    const after = approaches[(i + 1) % approaches.length];
+    const ax = x - before.z * before.w;
+    const az = z + before.x * before.w;
+    const bx = x + after.z * after.w;
+    const bz = z - after.x * after.w;
+    const cross = before.x * after.z - before.z * after.x;
+    const tA = cross > 0.18 ? ((bx - ax) * after.z - (bz - az) * after.x) / cross : 0;
+    const tB = cross > 0.18 ? ((bx - ax) * before.z - (bz - az) * before.x) / cross : 0;
+    const reachA = Math.min(before.reach, Math.max(0, tA) + 4.5);
+    const reachB = Math.min(after.reach, Math.max(0, tB) + 4.5);
+    const a: Pt2 = [ax + reachA * before.x, az + reachA * before.z];
+    const b: Pt2 = [bx + reachB * after.x, bz + reachB * after.z];
+    if (cross <= 0.18 || tA < 0 || tB < 0 || tA >= reachA || tB >= reachB) return [a, b];
+    const corner = [ax + tA * before.x, az + tA * before.z];
+    return Array.from({ length: 13 }, (_, j): Pt2 => {
+      const t = j / 12, u = 1 - t;
+      return [u * u * a[0] + 2 * u * t * corner[0] + t * t * b[0],
+        u * u * a[1] + 2 * u * t * corner[1] + t * t * b[1]];
+    });
+  });
 }
 
 /**
@@ -828,16 +809,15 @@ export function buildRoadInfrastructure(
     addAdj(seg.bKey, seg);
   }
 
-  const junctionNodes = new Map<string, { pos: Pt2; maxHalfW: number }>();
+  const junctionNodes = new Map<string, Pt2[][]>();
   for (const [k, incident] of adj) {
     if (incident.length >= 3) {
       const pos = nodePos.get(k);
       if (!pos) continue;
-      let maxHalfW = STREET_HALF_WIDTH;
-      for (const s of incident) {
-        if (s.isAvenue) maxHalfW = AVENUE_HALF_WIDTH;
-      }
-      junctionNodes.set(k, { pos, maxHalfW });
+      junctionNodes.set(k, junctionEdges(pos, incident.map((segment) => ({
+        end: segment.aKey === k ? segment.b : segment.a,
+        halfWidth: segment.isAvenue ? AVENUE_HALF_WIDTH : STREET_HALF_WIDTH,
+      }))));
     }
   }
 
@@ -877,8 +857,8 @@ export function buildRoadInfrastructure(
     }
 
     if (rawPts.length < 2) return;
-    // Smooth curves smoothly while preserving exact junction endpoints
-    const pts = smoothEnuPolyline(rawPts, 2, 0.25);
+    const pts: Pt2[] = roundedRoadPath(rawPts.map(([x, z]) => ({ x, z })),
+      { radius: isAvenue ? 21 : 16, maxCut: isAvenue ? 21 : 14, tolerance: 0.55 }).vertices.map(({ x, z }) => [x, z]);
     const cumLen: number[] = new Array(pts.length);
     cumLen[0] = 0;
     for (let i = 1; i < pts.length; i++) {
@@ -1099,8 +1079,8 @@ export function buildRoadInfrastructure(
       for (const side of [-1, 1]) {
         const from = side * (halfW + CURB_WIDTH);
         const to = side * (halfW + SIDEWALK_WIDTH);
-        const start = chain.startIsJunction ? halfW + 2.2 : trimStart;
-        const end = chain.totalLen - (chain.endIsJunction ? halfW + 2.2 : trimEnd);
+        const start = chain.startIsJunction ? halfW + 4.6 : trimStart;
+        const end = chain.totalLen - (chain.endIsJunction ? halfW + 4.6 : trimEnd);
         if (end - start < 3) continue;
         let freeFrom = start;
         for (let at = start; at <= end + 3.2; at += 3.2) {
@@ -1380,18 +1360,22 @@ export function buildRoadInfrastructure(
     }
   }
 
-  // 5. Intersection aprons at every junction (deg >= 3)
-  for (const j of junctionNodes.values()) {
-    appendApronDisk(
-      apronPos,
-      apronNorm,
-      apronUv,
-      j.pos[0],
-      j.pos[1],
-      j.maxHalfW + 1.85,
-      Y_APRON,
-      ASPHALT_UV_SCALE,
-    );
+  for (const [key, edges] of junctionNodes) {
+    const [x, z] = nodePos.get(key)!;
+    const ring = edges.flat();
+    for (let i = 0; i < ring.length; i++) {
+      const [ax, az] = ring[i], [bx, bz] = ring[(i + 1) % ring.length];
+      pushHorizontalTri(apronPos, apronNorm, apronUv, x, z, x * ASPHALT_UV_SCALE, z * ASPHALT_UV_SCALE,
+        ax, az, ax * ASPHALT_UV_SCALE, az * ASPHALT_UV_SCALE, bx, bz, bx * ASPHALT_UV_SCALE, bz * ASPHALT_UV_SCALE, Y_APRON);
+    }
+    for (const edge of edges) {
+      if (edge.length < 3) continue;
+      const lengths = [0];
+      for (let i = 1; i < edge.length; i++) lengths.push(lengths[i - 1] +
+        Math.hypot(edge[i][0] - edge[i - 1][0], edge[i][1] - edge[i - 1][1]));
+      appendOffsetRibbon(curbPos, curbNorm, curbUv, edge, lengths, 0, lengths.at(-1)!,
+        -CURB_WIDTH, 0, Y_APRON + 0.006, CURB_UV_SCALE);
+    }
   }
 
   function nearestStreet(position: Coordinate, maxMeters: number) {
@@ -1465,7 +1449,7 @@ export function buildRoadInfrastructure(
     for (let along = 29; along < chain.totalLen - 26; along += 52) {
       const p = samplePolylineAt(chain.pts, chain.cumLen, along);
       if (!enclosedInNeighborhood(p.x, p.z, cartography, toEnu)) continue;
-      lamps.push({ x: p.x - p.tz * 8.1, z: p.z + p.tx * 8.1, yaw: Math.atan2(p.tx, p.tz) });
+      lamps.push({ x: p.x - p.tz * 8.1, z: p.z + p.tx * 8.1, yaw: Math.atan2(-p.tz, p.tx) });
     }
   }
 
@@ -1607,7 +1591,10 @@ export function buildRoadInfrastructure(
   const roof = new THREE.MeshStandardMaterial({ color: 0x839897, roughness: 0.76 });
   const glass = new THREE.MeshStandardMaterial({ color: 0xb6c8c8, transparent: true, opacity: 0.58, depthWrite: false, roughness: 0.32 });
   const seat = new THREE.MeshStandardMaterial({ color: 0x87715c, roughness: 0.85 });
-  materials.push(metal, dark, roof, glass, seat);
+  const sign = new THREE.MeshStandardMaterial({ color: 0x285880, roughness: 0.72 });
+  const tactile = new THREE.MeshStandardMaterial({ color: 0xb99a54, roughness: 0.85 });
+  const lampLens = new THREE.MeshStandardMaterial({ color: 0xf1e3c1, emissive: 0xe5bb75, emissiveIntensity: 0 });
+  materials.push(metal, dark, roof, glass, seat, sign, tactile, lampLens);
 
   function furniture(
     entries: typeof shelters, geometry: THREE.BufferGeometry, material: THREE.Material,
@@ -1630,10 +1617,17 @@ export function buildRoadInfrastructure(
     mesh.instanceMatrix.needsUpdate = true;
     group.add(mesh);
   }
-  furniture(shelters, new THREE.BoxGeometry(5.1, 0.16, 1.65), roof, [0, 2.48, 0]);
+  furniture(shelters, new THREE.BoxGeometry(5.1, 0.16, 1.65), sign, [0, 2.48, 0]);
   furniture(shelters, new THREE.BoxGeometry(4.8, 1.75, 0.055), glass, [0, 1.36, -0.66]);
   furniture(shelters, new THREE.BoxGeometry(3.2, 0.12, 0.45), seat, [0, 0.49, -0.38]);
-  for (const x of [-2.36, 2.36]) furniture(shelters, new THREE.BoxGeometry(0.10, 2.45, 0.1), metal, [x, 1.225, -0.63]);
+  furniture(shelters, new THREE.BoxGeometry(5.8, 0.10, 2.5), roof, [0, 0.025, 0.05]);
+  furniture(shelters, new THREE.BoxGeometry(4.9, 0.016, 0.30), tactile, [0, 0.086, 1.08]);
+  furniture(shelters, new THREE.BoxGeometry(0.42, 0.33, 0.08), sign, [2.15, 2.24, 0.81]);
+  furniture(shelters, new THREE.BoxGeometry(0.42, 0.64, 0.04), roof, [1.94, 1.65, -0.618]);
+  for (const x of [-2.36, 2.36]) {
+    furniture(shelters, new THREE.BoxGeometry(0.10, 2.45, 0.1), metal, [x, 1.225, -0.63]);
+    furniture(shelters, new THREE.BoxGeometry(0.055, 1.75, 1.04), glass, [x, 1.36, -0.13]);
+  }
   furniture(signals, new THREE.CylinderGeometry(0.062, 0.087, 3.8, 10), metal, [0, 1.9, 0]);
   furniture(signals, new THREE.BoxGeometry(0.31, 0.8, 0.27), dark, [0, 3.55, 0]);
   for (const [i, color] of [0x952b28, 0x8c692d, 0x4d8e62].entries()) {
@@ -1644,6 +1638,39 @@ export function buildRoadInfrastructure(
   furniture(lamps, new THREE.CylinderGeometry(0.05, 0.092, 7.3, 10), metal, [0, 3.65, 0]);
   furniture(lamps, new THREE.BoxGeometry(0.08, 0.1, 1.4), metal, [0, 7.22, -0.65]);
   furniture(lamps, new THREE.BoxGeometry(0.34, 0.17, 0.66), roof, [0, 7.16, -1.33]);
+  furniture(lamps, new THREE.BoxGeometry(0.29, 0.025, 0.52), lampLens, [0, 7.066, -1.33]);
+  const poolGeometry = new THREE.PlaneGeometry(15, 12);
+  poolGeometry.rotateX(-Math.PI / 2);
+  geometries.push(poolGeometry);
+  const poolMaterial = new THREE.ShaderMaterial({
+    uniforms: { strength: { value: 0 } },
+    vertexShader: `
+      varying vec2 uvLight;
+      void main() {
+        uvLight = uv;
+        gl_Position = projectionMatrix * modelViewMatrix * instanceMatrix * vec4(position, 1.0);
+      }`,
+    fragmentShader: `
+      uniform float strength;
+      varying vec2 uvLight;
+      void main() {
+        float fade = 1.0 - smoothstep(0.08, 0.5, length(uvLight - 0.5));
+        gl_FragColor = vec4(0.95, 0.72, 0.43, strength * fade * fade);
+      }`,
+    transparent: true, blending: THREE.AdditiveBlending, depthWrite: false,
+  });
+  materials.push(poolMaterial);
+  const pools = new THREE.InstancedMesh(poolGeometry, poolMaterial, lamps.length);
+  const lampTransform = new THREE.Object3D();
+  for (const [i, lamp] of lamps.entries()) {
+    lampTransform.rotation.y = lamp.yaw;
+    lampTransform.position.set(lamp.x - 4.1 * Math.sin(lamp.yaw), 0.072, lamp.z - 4.1 * Math.cos(lamp.yaw));
+    lampTransform.updateMatrix();
+    pools.setMatrixAt(i, lampTransform.matrix);
+  }
+  pools.renderOrder = 2;
+  pools.visible = false;
+  group.add(pools);
 
   // 8. Instanced directional lane arrows
   if (arrowTransforms.length > 0) {
@@ -1689,8 +1716,15 @@ export function buildRoadInfrastructure(
     markingMat.opacity = t.markingOpacity;
     crosswalkMat.color.setHex(t.marking);
     crosswalkMat.opacity = t.markingOpacity;
+    for (const paint of [markingMat, crosswalkMat]) {
+      paint.emissive.setHex(0x92a6ba);
+      paint.emissiveIntensity = preset === "night" ? 0.13 : preset === "dusk" ? 0.035 : 0;
+    }
     arrowMat.color.setHex(t.arrowColor);
     arrowMat.opacity = t.arrowOpacity;
+    lampLens.emissiveIntensity = preset === "day" ? 0 : preset === "dusk" ? 0.8 : 1.3;
+    poolMaterial.uniforms.strength.value = preset === "day" ? 0 : preset === "dusk" ? 0.09 : 0.19;
+    pools.visible = preset !== "day";
   };
 
   const dispose = () => {

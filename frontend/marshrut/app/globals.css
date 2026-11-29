@@ -1391,6 +1391,15 @@ td .pill {
   overscroll-behavior: contain;
   scrollbar-width: thin;
 }
+.map-panel-footer {
+  flex: none;
+  padding: 10px 16px 14px;
+  border-top: 1px solid var(--line);
+  background: var(--glass-panel);
+}
+.map-panel-footer > .error {
+  margin: 0 0 8px;
+}
 .map-panel-content .stream {
   font-size: 13px;
 }
@@ -2076,9 +2085,13 @@ td .pill {
 /* Subtle Layers / Diagnostics Popover */
 .layers-menu {
   position: relative;
+  flex: none;
 }
 .layers-btn {
   font-weight: 580;
+}
+.layers-btn:active:is(button) {
+  transform: none;
 }
 .layers-btn.active {
   background: rgba(255, 255, 255, 0.92);
@@ -2086,9 +2099,12 @@ td .pill {
 }
 .layers-popover {
   position: absolute;
+  background: var(--surface-header, rgba(249, 252, 255, 0.96));
   top: calc(100% + 10px);
   right: 0;
-  width: 288px;
+  width: min(304px, calc(100vw - 2 * var(--gap)));
+  max-height: min(390px, calc(100dvh - var(--header-height) - 40px));
+  overflow: auto;
   border-radius: 20px;
   padding: 14px 16px;
   display: grid;
@@ -2098,21 +2114,8 @@ td .pill {
   animation: layers-pop-in 220ms var(--spring) both;
 }
 @keyframes layers-pop-in {
-  from {
-    opacity: 0;
-    transform: translateY(-6px) scale(0.97);
-  }
-  to {
-    opacity: 1;
-    transform: translateY(0) scale(1);
-  }
-}
-.layers-popover-title {
-  font-size: 12px;
-  font-weight: 660;
-  letter-spacing: 0.01em;
-  color: var(--muted);
-  text-transform: uppercase;
+  from { opacity: 0; }
+  to { opacity: 1; }
 }
 .layers-toggle-row {
   display: flex;
@@ -2170,9 +2173,9 @@ td .pill {
   transform: translateX(16px);
 }
 .layers-dev-readout {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: 6px 12px;
   padding-top: 10px;
   border-top: 1px solid var(--line);
   font-size: 12px;
@@ -2182,6 +2185,9 @@ td .pill {
 .layers-dev-readout b {
   color: var(--ink);
   font-weight: 660;
+}
+.dataset-compact {
+  display: none;
 }
 
 /* 3-Color Fleet Status Chips */
@@ -2515,7 +2521,7 @@ td .pill {
 }
 
 .monitoring.has-sim-dock .map-panel-wide {
-  bottom: calc(max(20px, env(safe-area-inset-bottom)) + 136px);
+  bottom: var(--sim-dock-clearance, 156px);
 }
 .monitoring.has-sim-dock .map-panel {
   max-height: calc(100dvh - var(--pane-top) - 152px);
@@ -2609,8 +2615,7 @@ td .pill {
   .top-actions {
     grid-column: 1;
     grid-row: 3;
-    justify-content: center;
-    flex-wrap: wrap;
+    justify-content: flex-end;
   }
   .sim-dock {
     left: max(var(--gap), env(safe-area-inset-left));
@@ -2627,9 +2632,19 @@ td .pill {
     flex-basis: 100%;
   }
   .monitoring.has-sim-dock .map-panel {
-    bottom: calc(max(20px, env(safe-area-inset-bottom)) + 144px);
-    max-height: calc(100dvh - var(--pane-top) - var(--pane-button) - 168px);
+    bottom: var(--sim-dock-clearance, 164px);
+    max-height: calc(100dvh - var(--pane-top) - var(--pane-button) - var(--sim-dock-clearance, 164px) - 12px);
   }
+}
+@media (max-width: 520px) {
+  .pill-switch > :is(button, a) { padding-inline: 8px; }
+  .dataset-city, .dataset-vehicles { display: none; }
+  .dataset-compact { display: inline; }
+  .top-actions .drone-btn { padding-inline: 11px; }
+}
+@media (max-width: 360px) {
+  :root { --pane-button: 40px; --pane-step-gap: 6px; }
+  .atmosphere-switch button { padding-inline: 6px; }
 }
 
 /* ============================================================================
@@ -3121,6 +3136,36 @@ td .pill {
 .sim-panel .scenario-row { grid-template-columns: minmax(0, 1fr) auto auto; }
 .sim-panel .exports { gap: 8px; flex-wrap: wrap; }
 .sim-panel .exports .full { flex-basis: 100%; }
+.panel-intro { margin: 0 0 12px; font-size: 13px; line-height: 1.4; color: var(--muted); }
+.route-choices { padding: 0; margin: 0 0 12px; border: 0; min-width: 0; }
+.route-choices legend { width: 100%; margin-bottom: 6px; font-size: 13px; font-weight: 640; }
+.route-choices legend span { float: right; color: var(--muted); font-weight: 520; }
+.route-choice { display: flex; align-items: center; gap: 8px; min-height: 38px; padding: 5px 6px; border-bottom: 1px solid var(--line); }
+.route-choice > span { flex: 1; display: grid; min-width: 0; }
+.route-choice small { font-size: 11px; color: var(--muted); line-height: 1.25; }
+.route-choice input { accent-color: var(--blue); width: 15px; height: 15px; flex: none; }
+.route-choices > small { display: block; margin-top: 6px; line-height: 1.35; }
+.fleet-presets { display: flex; gap: 6px; margin-bottom: 10px; }
+.fleet-presets button { min-height: 30px; flex: 1; padding: 4px 6px; white-space: nowrap; font-size: 12px; }
+.fleet-route-filter { margin-block: 8px; }
+.status-chip.neutral { background: var(--surface-card); color: var(--muted); }
+.sim-run-status, .sim-run-result { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 10px; color: var(--muted); }
+.sim-run-status { justify-content: space-between; }
+.sim-run-result > span { flex-basis: 100%; font-size: 13px; }
+.road-ids-field { margin-block: 8px; }
+.road-ids-field textarea { min-width: 0; width: 100%; padding: 7px; border: 1px solid var(--line); border-radius: 8px; color: var(--ink); background: var(--surface-input); resize: vertical; }
+.stop-card, .stop-list { display: grid; gap: 9px; }
+.stop-title { display: flex; align-items: center; gap: 9px; }
+.stop-title svg { flex: none; color: var(--blue); }
+.stop-title h3 { font-size: 17px; margin: 0; }
+.stop-routes { list-style: none; padding: 0 0 6px; margin: 0; font-size: 12px; color: var(--muted); }
+.stop-routes li { display: flex; align-items: baseline; gap: 7px; margin-block: 4px; }
+.stop-route-dot { width: 7px; height: 7px; border-radius: 50%; flex: none; }
+.stop-card h4 { margin: 3px 0 0; font-size: 12px; color: var(--muted); }
+.stop-visit, .stop-list-row { display: flex; justify-content: space-between; align-items: center; gap: 8px; padding: 7px 0; border-bottom: 1px solid var(--line); font-size: 12px; }
+.stop-visit small { color: var(--muted); }
+.stop-list-row { min-height: 34px; text-align: left; border: 0; border-bottom: 1px solid var(--line); background: transparent; color: var(--ink); }
+.stop-list-row:hover { color: var(--blue); }
 .model-axis { margin: 10px 0; }
 .trip-tolerance { margin: 5px 0 12px; font-size: 12px; }
 .replay-key { grid-column: 1 / -1; display: grid; gap: 5px; font-size: 12px; width: 100%; }

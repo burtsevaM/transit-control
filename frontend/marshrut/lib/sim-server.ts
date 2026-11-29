@@ -18,6 +18,37 @@ export function simError(error: string, status: number) {
   return Response.json({ error }, { status, headers: jsonHeaders });
 }
 
+function invokeSim<T>(argument: string, signal: AbortSignal, body?: string) {
+  return new Promise<T>((done, fail) => {
+    const child = execFile(/* turbopackIgnore: true */ python, [join(app, "scripts/run_sim.py"), argument], {
+      cwd: repo, encoding: "utf8", timeout: body === undefined ? 10_000 : 900_000,
+      maxBuffer: 256 * 1024, signal,
+    }, (error, stdout, stderr) => {
+      if (error) {
+        if (stderr) console.error("Marshrut SIM", stderr.trim());
+        fail(error);
+        return;
+      }
+      try {
+        done(JSON.parse(stdout));
+      } catch (parseError) {
+        fail(parseError);
+      }
+    });
+    child.stdin?.on("error", () => undefined);
+    child.stdin?.end(body);
+  });
+}
+
+export async function simCatalog(request: Request) {
+  try {
+    const result = await invokeSim<{ error?: string }>("--catalog", request.signal);
+    return result.error ? simError(result.error, 500) : Response.json(result, { headers: jsonHeaders });
+  } catch {
+    return simError("Каталог маршрутов SIM недоступен.", 503);
+  }
+}
+
 export async function savedRun(
   key: string | null,
   file: "run.json" | "qa-ground-truth.json" = "run.json",
@@ -53,24 +84,7 @@ export async function computeRun(request: Request) {
     return simError("Слишком большой сценарий.", 413);
   }
   try {
-    const result = await new Promise<{ key?: string; error?: string }>((done, fail) => {
-      const child = execFile(/* turbopackIgnore: true */ python, [join(app, "scripts/run_sim.py"), store], {
-        cwd: repo, encoding: "utf8", timeout: 120_000, maxBuffer: 64 * 1024, signal: request.signal,
-      }, (error, stdout, stderr) => {
-        if (error) {
-          if (stderr) console.error("Marshrut SIM", stderr.trim());
-          fail(error);
-          return;
-        }
-        try {
-          done(JSON.parse(stdout));
-        } catch (parseError) {
-          fail(parseError);
-        }
-      });
-      child.stdin?.on("error", () => undefined);
-      child.stdin?.end(body);
-    });
+    const result = await invokeSim<{ key?: string; error?: string }>(store, request.signal, body);
     if (result.error) return simError(result.error, 422);
     return savedRun(result.key ?? null);
   } catch (error) {
