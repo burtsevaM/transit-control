@@ -12,4 +12,13 @@ def analyze_fixture(request: JsonObject) -> JsonObject:
     return example("analysis-result")
 
 
-analyze = analyze_fixture
+def analyze(
+    request: JsonObject, *, vehicle_id: str | None = None,
+    deviation_settings: JsonObject | None = None,
+) -> JsonObject:
+    """Compute a v1 result from the saved plan and observations of one trip."""
+    from backend.analysis.verdict import analyze_trip
+
+    return analyze_trip(
+        request, vehicle_id=vehicle_id, deviation_settings=deviation_settings,
+    )["analysis"]

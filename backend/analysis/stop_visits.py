@@ -53,7 +53,7 @@ def analyze_stop_visits(
     """Return internal stop facts in TripPlan.stops order for the schedule stage."""
     visits, _ = _analyze_stops_and_route(
         request, stop_radius_m=stop_radius_m, min_visit_points=min_visit_points,
-        match_radius_m=match_radius_m, gps_settings=gps_settings,
+        match_radius_m=match_radius_m, deviation_settings={"gps_settings": gps_settings},
     )
     return visits
 
@@ -64,7 +64,7 @@ def _analyze_stops_and_route(
     stop_radius_m: float,
     min_visit_points: int = _DEFAULT_MIN_VISIT_POINTS,
     match_radius_m: float = _DEFAULT_MATCH_RADIUS_M,
-    gps_settings: JsonObject | None = None,
+    deviation_settings: JsonObject | None = None,
 ) -> tuple[JsonObject, JsonObject]:
     if isinstance(stop_radius_m, bool) or not isfinite(stop_radius_m) or stop_radius_m <= 0:
         raise ValueError("Expected stop_radius_m > 0")
@@ -72,7 +72,7 @@ def _analyze_stops_and_route(
         raise ValueError("Expected at least two distinct instants for a stop visit")
 
     route = analyze_route_progress(
-        request, match_radius_m=match_radius_m, deviation_settings={"gps_settings": gps_settings},
+        request, match_radius_m=match_radius_m, deviation_settings=deviation_settings,
     )
     plan = request["plan"]
     segments, project = _metric_segments(plan["coordinates"])
