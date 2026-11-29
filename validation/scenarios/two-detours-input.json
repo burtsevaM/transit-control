@@ -1,0 +1,155 @@
+{
+  "cartography": {
+    "city_id": "qa-two-detours",
+    "revision": "two-detours-roads-1",
+    "source": "Synthetic straight plan and two rectangular detours",
+    "roads": [
+      {
+        "road_id": "approach",
+        "from_node": "A",
+        "to_node": "B",
+        "coordinates": [
+          [0, 0],
+          [0.001, 0]
+        ]
+      },
+      {
+        "road_id": "west",
+        "from_node": "B",
+        "to_node": "C",
+        "coordinates": [
+          [0.001, 0],
+          [0.004, 0]
+        ]
+      },
+      {
+        "road_id": "middle",
+        "from_node": "C",
+        "to_node": "D",
+        "coordinates": [
+          [0.004, 0],
+          [0.007, 0]
+        ]
+      },
+      {
+        "road_id": "east",
+        "from_node": "D",
+        "to_node": "E",
+        "coordinates": [
+          [0.007, 0],
+          [0.01, 0]
+        ]
+      },
+      {
+        "road_id": "finish",
+        "from_node": "E",
+        "to_node": "F",
+        "coordinates": [
+          [0.01, 0],
+          [0.011, 0]
+        ]
+      },
+      {
+        "road_id": "west-detour",
+        "from_node": "B",
+        "to_node": "C",
+        "coordinates": [
+          [0.001, 0],
+          [0.001, 0.0018],
+          [0.004, 0.0018],
+          [0.004, 0]
+        ]
+      },
+      {
+        "road_id": "east-detour",
+        "from_node": "D",
+        "to_node": "E",
+        "coordinates": [
+          [0.007, 0],
+          [0.007, -0.002],
+          [0.01, -0.002],
+          [0.01, 0]
+        ]
+      }
+    ],
+    "buildings": []
+  },
+  "plans": [
+    {
+      "trip_id": "qa-two-detours",
+      "route_id": "qa-two-detours",
+      "city_id": "qa-two-detours",
+      "revision": "two-detours-plan-1",
+      "road_ids": [
+        "approach",
+        "west",
+        "middle",
+        "east",
+        "finish"
+      ],
+      "coordinates": [
+        [0, 0],
+        [0.001, 0],
+        [0.004, 0],
+        [0.007, 0],
+        [0.01, 0],
+        [0.011, 0]
+      ],
+      "stops": [
+        {
+          "stop_id": "start",
+          "name": "Start",
+          "position": [0, 0],
+          "arrival_at": "2026-11-28T08:00:00Z",
+          "departure_at": "2026-11-28T08:00:00Z"
+        },
+        {
+          "stop_id": "end",
+          "name": "End",
+          "position": [0.011, 0],
+          "arrival_at": "2026-11-28T08:04:00Z",
+          "departure_at": "2026-11-28T08:04:10Z"
+        }
+      ]
+    }
+  ],
+  "config": {
+    "seed": 42,
+    "vehicle_count": 1,
+    "model_start_at": "2026-11-28T08:00:00Z",
+    "sample_interval_s": 5,
+    "inputs": {
+      "cartography": "two-detours-roads-1",
+      "trip_plan": "two-detours-plan-1",
+      "simulator": "sim-engine-2",
+      "analyzer": "route-progress-1",
+      "assessment_rules": "baseline-all-stops-1"
+    },
+    "scenario": [
+      {
+        "vehicle_id": "bus-01",
+        "kind": "route_deviation",
+        "start_at": "2026-11-28T08:00:00Z",
+        "end_at": "2026-11-28T08:00:01Z",
+        "parameters": {
+          "trip_id": "qa-two-detours",
+          "leg_index": 0,
+          "road_ids": [
+            "approach",
+            "west-detour",
+            "middle",
+            "east-detour",
+            "finish"
+          ]
+        }
+      },
+      {
+        "vehicle_id": "bus-01",
+        "kind": "telemetry_profile",
+        "start_at": "2026-11-28T08:00:00Z",
+        "end_at": "2026-11-28T08:08:00Z",
+        "parameters": {"default_accuracy_m": 0}
+      }
+    ]
+  }
+}
