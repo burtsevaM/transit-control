@@ -1,0 +1,36 @@
+{
+  "status": "pending-backend",
+  "backend_issue": 20,
+  "vehicle_id": "bus-01",
+  "trips": [
+    {"trip_id": "first", "start_at": "2026-11-28T08:00:00Z", "end_at": "2026-11-28T08:30:00Z"},
+    {"trip_id": "next", "start_at": "2026-11-28T08:40:00Z", "end_at": "2026-11-28T09:00:00Z"}
+  ],
+  "tolerance_s": {"early": 300, "late": 900},
+  "cases": [
+    {
+      "case_id": "previous-still-active",
+      "active_trip_id": "first",
+      "observation": {"observation_id": "overlap", "vehicle_id": "bus-01", "measured_at": "2026-11-28T08:41:00Z"},
+      "deliveries_at": ["2026-11-28T08:41:00Z", "2026-11-28T08:50:00Z"],
+      "expected": {"trip_id": "first", "counted_measurements": 1}
+    },
+    {
+      "case_id": "next-after-completion",
+      "completed_trip_ids": ["first"],
+      "active_trip_id": "next",
+      "observation": {"observation_id": "next-fix", "vehicle_id": "bus-01", "measured_at": "2026-11-28T08:41:00Z"},
+      "deliveries_at": ["2026-11-28T08:41:00Z", "2026-11-28T08:50:00Z"],
+      "expected": {"trip_id": "next", "counted_measurements": 1}
+    },
+    {
+      "case_id": "repeat-after-previous-completes",
+      "previous_assignment": {"observation_id": "overlap", "trip_id": "first"},
+      "completed_trip_ids": ["first"],
+      "active_trip_id": "next",
+      "observation": {"observation_id": "overlap", "vehicle_id": "bus-01", "measured_at": "2026-11-28T08:41:00Z"},
+      "deliveries_at": ["2026-11-28T08:55:00Z"],
+      "expected": {"trip_id": "first", "counted_measurements": 1}
+    }
+  ]
+}
