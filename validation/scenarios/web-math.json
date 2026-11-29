@@ -1,0 +1,128 @@
+[
+  {
+    "id": "on-time-detour",
+    "input": "verdict-detour.json",
+    "expected": {
+      "verdict": "pass",
+      "events": 1,
+      "stop_status": "on_time"
+    }
+  },
+  {
+    "id": "required-stop-gps-gap",
+    "input": "stop-visits-forward.json",
+    "stop_index": 1,
+    "omit": [
+      "gps-2",
+      "gps-3",
+      "gps-4"
+    ],
+    "delay_ids": [
+      "gps-5",
+      "gps-6"
+    ],
+    "delay_s": 40,
+    "expected": {
+      "verdict": "fail",
+      "events": 0,
+      "stop_status": "unknown",
+      "reason": "Остановка 2 (center) — недостаточно данных GPS для подтверждения посещения."
+    }
+  },
+  {
+    "id": "offset-minus-301",
+    "input": "stop-visits-forward.json",
+    "offset_s": -301,
+    "stop_index": 1,
+    "expected": {
+      "verdict": "fail",
+      "events": 0,
+      "stop_status": "early",
+      "delta_s": -301
+    }
+  },
+  {
+    "id": "offset-minus-300",
+    "input": "stop-visits-forward.json",
+    "offset_s": -300,
+    "stop_index": 1,
+    "expected": {
+      "verdict": "pass",
+      "events": 0,
+      "stop_status": "on_time",
+      "delta_s": -300
+    }
+  },
+  {
+    "id": "offset-minus-61",
+    "input": "stop-visits-forward.json",
+    "offset_s": -61,
+    "stop_index": 1,
+    "expected": {
+      "verdict": "pass",
+      "events": 0,
+      "stop_status": "on_time",
+      "delta_s": -61
+    }
+  },
+  {
+    "id": "offset-minus-60",
+    "input": "stop-visits-forward.json",
+    "offset_s": -60,
+    "stop_index": 1,
+    "expected": {
+      "verdict": "pass",
+      "events": 0,
+      "stop_status": "on_time",
+      "delta_s": -60
+    }
+  },
+  {
+    "id": "offset-plus-180",
+    "input": "stop-visits-forward.json",
+    "offset_s": 180,
+    "stop_index": 1,
+    "expected": {
+      "verdict": "pass",
+      "events": 0,
+      "stop_status": "on_time",
+      "delta_s": 180
+    }
+  },
+  {
+    "id": "offset-plus-181",
+    "input": "stop-visits-forward.json",
+    "offset_s": 181,
+    "stop_index": 1,
+    "expected": {
+      "verdict": "pass",
+      "events": 0,
+      "stop_status": "on_time",
+      "delta_s": 181
+    }
+  },
+  {
+    "id": "offset-plus-900",
+    "input": "stop-visits-forward.json",
+    "offset_s": 900,
+    "stop_index": 1,
+    "expected": {
+      "verdict": "pass",
+      "events": 0,
+      "stop_status": "on_time",
+      "delta_s": 900
+    }
+  },
+  {
+    "id": "offset-plus-901",
+    "input": "stop-visits-forward.json",
+    "offset_s": 901,
+    "stop_index": 1,
+    "expected": {
+      "verdict": "fail",
+      "events": 0,
+      "stop_status": "late",
+      "delta_s": 901
+    }
+  }
+]
