@@ -1,0 +1,573 @@
+{
+  "scope": "synthetic_sim_heldout_9_trips_one_geometry",
+  "base_main": "8168d3d",
+  "working_head": "49b3c50a7abc48a7a925d38fe54a4bf5f3f5e0ae",
+  "qa_passed": true,
+  "metric_calibration": {
+    "sha256": "375a0cf6cbde1c7ec61468e00b9ac6f1326fac3fc8843e8d41f761db52336c8e",
+    "cases": [
+      {
+        "id": "conflicting-pairs",
+        "passed": true
+      },
+      {
+        "id": "duplicate-partial-hidden-missed",
+        "passed": true
+      },
+      {
+        "id": "iou-exactly-half",
+        "passed": true
+      },
+      {
+        "id": "iou-below-half",
+        "passed": true
+      },
+      {
+        "id": "observed-before-partial",
+        "passed": true
+      },
+      {
+        "id": "no-events-no-denominators",
+        "passed": true
+      },
+      {
+        "id": "two-false-events-one-normal-trip",
+        "passed": true
+      }
+    ]
+  },
+  "source_sha256": {
+    "validation\\comparison.py": "1a79790cda35fdf26cbca0619fbd117f6cef547a551e1963b3d639c580c91fb2",
+    "backend\\analysis\\ml_compare.py": "01d56f721e1d92de33120c3edd04d0d51fc5e3c61089ac0e97f6c875e1a4a2c6",
+    "validation/comparison.py": "e268ca66fb84cd23f3c930a5f231999c041a96855c5053f0951357e43e3cb4c9"
+  },
+  "python": "3.12.14",
+  "platform": "Windows-11-10.0.26100-SP0",
+  "prediction_manifest_sha256": "ab5286a27925fc7ffd62fcdb4598e3f192d6d23012a265feb54b83ab8bfe89dd",
+  "qa_reference_sha256": "4b220805a9dd9073226a12ed9684c456615f54c9047a1b94121652f3e6487be0",
+  "matching": {
+    "revision": "heldout-route-events-1",
+    "minimum_time_iou": 0.5
+  },
+  "rules_revision": "baseline-all-stops-1",
+  "models": {
+    "rf": {
+      "method_revision": "random-forest-1",
+      "runtime": {
+        "python": "3.12.14",
+        "geos": "3.14.1",
+        "proj": "9.8.1",
+        "numpy": "2.5.5",
+        "scipy": "1.18.1",
+        "scikit-learn": "1.9.1",
+        "joblib": "1.6.0",
+        "threadpoolctl": "3.8.0",
+        "narwhals": "2.29.0",
+        "cloudpickle": "3.1.3",
+        "shapely": "2.2.0",
+        "pyproj": "3.8.0"
+      },
+      "seed": 42,
+      "threshold": 0.6956579604327285,
+      "model_sha256": "7867a9257b2a31e875457f077b6af8610c050420df71cbb213a0c9877a698bed"
+    },
+    "gru": {
+      "method_revision": "gru-1",
+      "runtime": {
+        "python": "3.12.14",
+        "geos": "3.14.1",
+        "proj": "9.8.1",
+        "numpy": "2.5.5",
+        "scipy": "1.18.1",
+        "scikit-learn": "1.9.1",
+        "joblib": "1.6.0",
+        "threadpoolctl": "3.8.0",
+        "narwhals": "2.29.0",
+        "cloudpickle": "3.1.3",
+        "shapely": "2.2.0",
+        "pyproj": "3.8.0",
+        "torch": "2.15.0+cpu",
+        "os": "Windows",
+        "architecture": "AMD64"
+      },
+      "seed": 42,
+      "threshold": 0.36955592036247253,
+      "model_sha256": "2a485e2fa1aae0a04bade0d93b60236ef82d3ddb072eec4dc571669de13ce617"
+    }
+  },
+  "inputs": [
+    {
+      "trip_id": "hairpin-detour",
+      "sha256": "2b5c4e2abb9fb0283ecfb5c416a0a676b512005542b0e4af830c8322571a4ba3"
+    },
+    {
+      "trip_id": "hairpin-normal",
+      "sha256": "886020ea099c5bc5a15ebbcc532cc837c590ab988412a3907bb07c8e2dec4ba6"
+    },
+    {
+      "trip_id": "hairpin-noise",
+      "sha256": "53d9597c77b87632f5a65805d0e05b437ab5bb702675ecc4cea44823357b56c9"
+    },
+    {
+      "trip_id": "hairpin-repeat",
+      "sha256": "8c73a1f512e95f4f29d743f7627095ec4ab97ea484523a0bc50f4410ab987312"
+    },
+    {
+      "trip_id": "hairpin-detour-partial",
+      "sha256": "32a313ab23d6a91ae4d26aaf25e0e545adade8d1ea085430b36caccbdf9c2092"
+    },
+    {
+      "trip_id": "hairpin-detour-hidden",
+      "sha256": "aed683d5085f817223473a500db82cfbcf4eafd3447b26c5055ac35f7fe5778c"
+    },
+    {
+      "trip_id": "hairpin-shortcut",
+      "sha256": "5e8ebfc2cc62d111c4490164910ab762e875f9627c3b1f24b2452b9fd6da08c6"
+    },
+    {
+      "trip_id": "hairpin-gps-drift",
+      "sha256": "59e092fee5b555abf779d8058067b1c3f6413d1add5c1fcecff3390d3eea0b98"
+    },
+    {
+      "trip_id": "hairpin-sparse-detour",
+      "sha256": "bdbcdf72edf13a81ebd6b64b45e0ab7372a03f06d045cb9504ea64ad25ed6dd3"
+    }
+  ],
+  "summary": {
+    "math": {
+      "trips": 9,
+      "physical_events": 5,
+      "predicted_events": 3,
+      "tp": 2,
+      "fp": 0,
+      "fn": 0,
+      "hidden": 1,
+      "partial_matched": 1,
+      "partial_unmatched": 1,
+      "precision": {
+        "numerator": 2,
+        "denominator": 2,
+        "value": 1.0
+      },
+      "recall": {
+        "numerator": 2,
+        "denominator": 2,
+        "value": 1.0
+      },
+      "f1": {
+        "numerator": 4,
+        "denominator": 4,
+        "value": 1.0
+      },
+      "false_events_per_100_normal_trips": {
+        "numerator": 0,
+        "denominator": 1,
+        "value": 0.0
+      },
+      "errors": {
+        "physical": {
+          "start_s": {
+            "n": 3,
+            "mae": 26.666666666666668,
+            "mean_signed": 26.666666666666668
+          },
+          "end_s": {
+            "n": 3,
+            "mae": 8.841312666666667,
+            "mean_signed": -6.803268666666667
+          },
+          "peak_distance_m": {
+            "n": 3,
+            "mae": 18.486959033205153,
+            "mean_signed": -18.486959033205153
+          }
+        },
+        "observed": {
+          "start_s": {
+            "n": 2,
+            "mae": 15.0,
+            "mean_signed": 5.0
+          },
+          "end_s": {
+            "n": 2,
+            "mae": 10.0,
+            "mean_signed": -10.0
+          },
+          "peak_distance_m": {
+            "n": 3,
+            "mae": 0.0,
+            "mean_signed": 0.0
+          }
+        }
+      }
+    },
+    "rf": {
+      "trips": 9,
+      "physical_events": 5,
+      "predicted_events": 4,
+      "tp": 2,
+      "fp": 1,
+      "fn": 0,
+      "hidden": 1,
+      "partial_matched": 1,
+      "partial_unmatched": 1,
+      "precision": {
+        "numerator": 2,
+        "denominator": 3,
+        "value": 0.6666666666666666
+      },
+      "recall": {
+        "numerator": 2,
+        "denominator": 2,
+        "value": 1.0
+      },
+      "f1": {
+        "numerator": 4,
+        "denominator": 5,
+        "value": 0.8
+      },
+      "false_events_per_100_normal_trips": {
+        "numerator": 0,
+        "denominator": 1,
+        "value": 0.0
+      },
+      "errors": {
+        "physical": {
+          "start_s": {
+            "n": 3,
+            "mae": 16.666666666666668,
+            "mean_signed": 16.666666666666668
+          },
+          "end_s": {
+            "n": 3,
+            "mae": 9.863398,
+            "mean_signed": 9.863398
+          },
+          "peak_distance_m": {
+            "n": 3,
+            "mae": 18.486959033205153,
+            "mean_signed": -18.486959033205153
+          }
+        },
+        "observed": {
+          "start_s": {
+            "n": 2,
+            "mae": 5.0,
+            "mean_signed": 5.0
+          },
+          "end_s": {
+            "n": 2,
+            "mae": 0.0,
+            "mean_signed": 0.0
+          },
+          "peak_distance_m": {
+            "n": 3,
+            "mae": 0.0,
+            "mean_signed": 0.0
+          }
+        }
+      }
+    },
+    "gru": {
+      "trips": 9,
+      "physical_events": 5,
+      "predicted_events": 3,
+      "tp": 2,
+      "fp": 0,
+      "fn": 0,
+      "hidden": 1,
+      "partial_matched": 1,
+      "partial_unmatched": 1,
+      "precision": {
+        "numerator": 2,
+        "denominator": 2,
+        "value": 1.0
+      },
+      "recall": {
+        "numerator": 2,
+        "denominator": 2,
+        "value": 1.0
+      },
+      "f1": {
+        "numerator": 4,
+        "denominator": 4,
+        "value": 1.0
+      },
+      "false_events_per_100_normal_trips": {
+        "numerator": 0,
+        "denominator": 1,
+        "value": 0.0
+      },
+      "errors": {
+        "physical": {
+          "start_s": {
+            "n": 3,
+            "mae": 16.666666666666668,
+            "mean_signed": 16.666666666666668
+          },
+          "end_s": {
+            "n": 3,
+            "mae": 9.863398,
+            "mean_signed": 9.863398
+          },
+          "peak_distance_m": {
+            "n": 3,
+            "mae": 18.486959033205153,
+            "mean_signed": -18.486959033205153
+          }
+        },
+        "observed": {
+          "start_s": {
+            "n": 2,
+            "mae": 5.0,
+            "mean_signed": 5.0
+          },
+          "end_s": {
+            "n": 2,
+            "mae": 0.0,
+            "mean_signed": 0.0
+          },
+          "peak_distance_m": {
+            "n": 3,
+            "mae": 0.0,
+            "mean_signed": 0.0
+          }
+        }
+      }
+    },
+    "hybrid": {
+      "trips": 9,
+      "physical_events": 5,
+      "predicted_events": 4,
+      "tp": 2,
+      "fp": 1,
+      "fn": 0,
+      "hidden": 1,
+      "partial_matched": 1,
+      "partial_unmatched": 1,
+      "precision": {
+        "numerator": 2,
+        "denominator": 3,
+        "value": 0.6666666666666666
+      },
+      "recall": {
+        "numerator": 2,
+        "denominator": 2,
+        "value": 1.0
+      },
+      "f1": {
+        "numerator": 4,
+        "denominator": 5,
+        "value": 0.8
+      },
+      "false_events_per_100_normal_trips": {
+        "numerator": 0,
+        "denominator": 1,
+        "value": 0.0
+      },
+      "errors": {
+        "physical": {
+          "start_s": {
+            "n": 3,
+            "mae": 23.333333333333332,
+            "mean_signed": 23.333333333333332
+          },
+          "end_s": {
+            "n": 3,
+            "mae": 4.352355333333334,
+            "mean_signed": -0.1366020000000002
+          },
+          "peak_distance_m": {
+            "n": 3,
+            "mae": 18.486959033205153,
+            "mean_signed": -18.486959033205153
+          }
+        },
+        "observed": {
+          "start_s": {
+            "n": 2,
+            "mae": 10.0,
+            "mean_signed": 0.0
+          },
+          "end_s": {
+            "n": 2,
+            "mae": 0.0,
+            "mean_signed": 0.0
+          },
+          "peak_distance_m": {
+            "n": 3,
+            "mae": 0.0,
+            "mean_signed": 0.0
+          }
+        }
+      }
+    },
+    "gps-only": {
+      "trips": 9,
+      "physical_events": 5,
+      "predicted_events": 5,
+      "tp": 2,
+      "fp": 2,
+      "fn": 0,
+      "hidden": 1,
+      "partial_matched": 1,
+      "partial_unmatched": 1,
+      "precision": {
+        "numerator": 2,
+        "denominator": 4,
+        "value": 0.5
+      },
+      "recall": {
+        "numerator": 2,
+        "denominator": 2,
+        "value": 1.0
+      },
+      "f1": {
+        "numerator": 4,
+        "denominator": 6,
+        "value": 0.6666666666666666
+      },
+      "false_events_per_100_normal_trips": {
+        "numerator": 0,
+        "denominator": 1,
+        "value": 0.0
+      },
+      "errors": {
+        "physical": {
+          "start_s": {
+            "n": 3,
+            "mae": 13.333333333333334,
+            "mean_signed": 13.333333333333334
+          },
+          "end_s": {
+            "n": 3,
+            "mae": 9.863398,
+            "mean_signed": 9.863398
+          },
+          "peak_distance_m": {
+            "n": 3,
+            "mae": 18.486959033205153,
+            "mean_signed": -18.486959033205153
+          }
+        },
+        "observed": {
+          "start_s": {
+            "n": 2,
+            "mae": 0.0,
+            "mean_signed": 0.0
+          },
+          "end_s": {
+            "n": 2,
+            "mae": 0.0,
+            "mean_signed": 0.0
+          },
+          "peak_distance_m": {
+            "n": 3,
+            "mae": 0.0,
+            "mean_signed": 0.0
+          }
+        }
+      }
+    }
+  },
+  "error_examples": [
+    {
+      "trip_id": "hairpin-gps-drift",
+      "method": "hybrid",
+      "false_positives": [
+        {
+          "event_id": "route-deviation-e011c1708503ff99580ee908d11d68cfe5c78774ff930ea4315d7aeb649524ce",
+          "trip_id": "hairpin-gps-drift",
+          "kind": "route_deviation",
+          "start_at": "2026-11-28T08:00:50+00:00",
+          "end_at": "2026-11-28T08:01:10+00:00",
+          "duration_s": 20.0,
+          "max_distance_m": 54.930816891167176,
+          "route_part_id": "hairpin:a-b",
+          "evidence_ids": [
+            "hairpin-gps-drift:65",
+            "hairpin-gps-drift:66",
+            "hairpin-gps-drift:67",
+            "hairpin-gps-drift:68"
+          ]
+        }
+      ],
+      "missed": []
+    },
+    {
+      "trip_id": "hairpin-gps-drift",
+      "method": "rf",
+      "false_positives": [
+        {
+          "event_id": "route-deviation-e011c1708503ff99580ee908d11d68cfe5c78774ff930ea4315d7aeb649524ce",
+          "trip_id": "hairpin-gps-drift",
+          "kind": "route_deviation",
+          "start_at": "2026-11-28T08:00:50+00:00",
+          "end_at": "2026-11-28T08:01:10+00:00",
+          "duration_s": 20.0,
+          "max_distance_m": 54.930816891167176,
+          "route_part_id": "hairpin:a-b",
+          "evidence_ids": [
+            "hairpin-gps-drift:65",
+            "hairpin-gps-drift:66",
+            "hairpin-gps-drift:67",
+            "hairpin-gps-drift:68"
+          ]
+        }
+      ],
+      "missed": []
+    },
+    {
+      "trip_id": "hairpin-gps-drift",
+      "method": "gps-only",
+      "false_positives": [
+        {
+          "event_id": "route-deviation-9655472e753974a9df5892c1a2fcfbb30963e250e6f6e4cf726f0592cf11271c",
+          "trip_id": "hairpin-gps-drift",
+          "kind": "route_deviation",
+          "start_at": "2026-11-28T08:00:40+00:00",
+          "end_at": "2026-11-28T08:01:10+00:00",
+          "duration_s": 30.0,
+          "max_distance_m": 54.93081758084681,
+          "route_part_id": "hairpin:a-b",
+          "evidence_ids": [
+            "hairpin-gps-drift:64",
+            "hairpin-gps-drift:65",
+            "hairpin-gps-drift:66",
+            "hairpin-gps-drift:67",
+            "hairpin-gps-drift:68"
+          ]
+        },
+        {
+          "event_id": "route-deviation-2b5df600b937f9a4e44273c8fadb5ab57e5e705f77a0432b250718d30dcb0e37",
+          "trip_id": "hairpin-gps-drift",
+          "kind": "route_deviation",
+          "start_at": "2026-11-28T08:01:40+00:00",
+          "end_at": "2026-11-28T08:02:00+00:00",
+          "duration_s": 20.0,
+          "max_distance_m": 54.81696643286332,
+          "route_part_id": "hairpin:c-d",
+          "evidence_ids": [
+            "hairpin-gps-drift:70",
+            "hairpin-gps-drift:71",
+            "hairpin-gps-drift:72",
+            "hairpin-gps-drift:73"
+          ]
+        }
+      ],
+      "missed": []
+    }
+  ],
+  "repeat": {
+    "files_equal": 29,
+    "qa_report_bytes_equal": true,
+    "models_retrained": false
+  },
+  "limitations": [
+    "one held-out synthetic geometry",
+    "two fully observable events",
+    "two partial events and one hidden event counted separately",
+    "real_trips_evaluated=0",
+    "offline results do not measure delivery latency"
+  ]
+}
