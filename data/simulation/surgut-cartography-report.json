@@ -1,0 +1,315 @@
+{
+  "building_count": 861,
+  "levels_height_m": null,
+  "include_building_parts": true,
+  "height_sources": {
+    "tag:height": 1,
+    "estimated:building:levels": 0,
+    "null": 860
+  },
+  "skipped_unclosed_ways_count": 0,
+  "skipped_unclosed_ways": [],
+  "skipped_unclosed_relation_outers_count": 0,
+  "skipped_unclosed_relation_outers": [],
+  "multipolygon_inner_rings_omitted_count": 6,
+  "multipolygon_inner_rings_omitted": [
+    {
+      "relation_id": "1061642",
+      "building_ids": [
+        "osm:relation:1061642:outer:0"
+      ],
+      "omitted_inner_rings": 1,
+      "inner_way_ids": [
+        "67174993"
+      ],
+      "reason": "Cartography v1 Building.outline supports a single outer ring without interior holes"
+    },
+    {
+      "relation_id": "13427523",
+      "building_ids": [
+        "osm:relation:13427523:outer:0"
+      ],
+      "omitted_inner_rings": 1,
+      "inner_way_ids": [
+        "1001298652"
+      ],
+      "reason": "Cartography v1 Building.outline supports a single outer ring without interior holes"
+    },
+    {
+      "relation_id": "2079273",
+      "building_ids": [
+        "osm:relation:2079273:outer:0"
+      ],
+      "omitted_inner_rings": 1,
+      "inner_way_ids": [
+        "154647020"
+      ],
+      "reason": "Cartography v1 Building.outline supports a single outer ring without interior holes"
+    },
+    {
+      "relation_id": "2079362",
+      "building_ids": [
+        "osm:relation:2079362:outer:0"
+      ],
+      "omitted_inner_rings": 2,
+      "inner_way_ids": [
+        "154653649",
+        "154653647"
+      ],
+      "reason": "Cartography v1 Building.outline supports a single outer ring without interior holes"
+    },
+    {
+      "relation_id": "2082580",
+      "building_ids": [
+        "osm:relation:2082580:outer:0"
+      ],
+      "omitted_inner_rings": 1,
+      "inner_way_ids": [
+        "154997070"
+      ],
+      "reason": "Cartography v1 Building.outline supports a single outer ring without interior holes"
+    }
+  ],
+  "ignored_invalid_heights": [],
+  "city_id": "surgut",
+  "revision": "surgut-demo-osm-20261128-2",
+  "source": "© OpenStreetMap contributors, ODbL 1.0 (https://www.openstreetmap.org/copyright)",
+  "source_pbf": "surgut-source.osm.pbf",
+  "osm_replication": "2026-11-27T21:21:21Z (seq 4020)",
+  "web_camera": [
+    73.4005,
+    61.2523
+  ],
+  "layer_file": "surgut-cartography.json",
+  "layer_byte_size": 765955,
+  "road_count": 352,
+  "buildings_bbox": [
+    73.3896204,
+    61.2405574,
+    73.4497172,
+    61.2601653
+  ],
+  "zones": [
+    {
+      "name": "web_camera",
+      "bbox": [
+        73.392,
+        61.247,
+        73.41,
+        61.258
+      ],
+      "building_count": 389
+    },
+    {
+      "name": "shared_jam_corridor",
+      "bbox": [
+        73.433,
+        61.253,
+        73.448,
+        61.259
+      ],
+      "building_count": 172
+    },
+    {
+      "name": "detour_corridor",
+      "bbox": [
+        73.403,
+        61.241,
+        73.414,
+        61.251
+      ],
+      "building_count": 351
+    }
+  ],
+  "key_road_ids": {
+    "shared_jam_road_ids": [
+      "osm:259701055:655142256:4827033600",
+      "osm:490519429:4827033600:1216029937",
+      "osm:259701054:1216029937:1047211262",
+      "osm:466056319:1047211262:1958701756",
+      "osm:243405931:1958701756:759933462",
+      "osm:490519426:759933462:9404651417",
+      "osm:1019687263:9404651417:2807959938",
+      "osm:276173373:2807959938:9239453950",
+      "osm:1000964584:9239453950:302919423",
+      "osm:254453782:302919423:759933456",
+      "osm:254453781:759933456:2807959937",
+      "osm:276173374:2807959937:4827033598",
+      "osm:490519423:4827033598:302919427"
+    ],
+    "opposite_control_road_ids": [
+      "osm:490519423:302919427:4827033598",
+      "osm:276173374:4827033598:2807959937",
+      "osm:254453781:2807959937:759933456",
+      "osm:254453782:759933456:302919423",
+      "osm:1000964584:302919423:9239453950",
+      "osm:276173373:9239453950:2807959938",
+      "osm:1019687263:2807959938:9404651417",
+      "osm:490519426:9404651417:759933462",
+      "osm:243405931:759933462:1958701756",
+      "osm:466056319:1958701756:1047211262",
+      "osm:259701054:1047211262:1216029937",
+      "osm:490519429:1216029937:4827033600",
+      "osm:259701055:4827033600:655142256",
+      "osm:259701053:655142256:302919418"
+    ],
+    "bypass_gazprom_leg11_12_road_ids": [
+      "osm:27586881:356621194:3803298188",
+      "osm:376956483:3803298188:660546049",
+      "osm:376956482:660546049:759904794",
+      "osm:139217157:759904794:9277939849",
+      "osm:1005591081:9277939849:1810973138",
+      "osm:265903457:1810973138:759904709",
+      "osm:257264539:759904709:302919553",
+      "osm:893628128:302919553:8305452131",
+      "osm:51334020:8305452131:1138834926",
+      "osm:51334020:1138834926:660546045"
+    ],
+    "detour_leg10_road_ids": [
+      "osm:169308561:658397321:2473712943",
+      "osm:169308561:2473712943:1702359346",
+      "osm:169308367:1702359346:1805704074",
+      "osm:169403405:1805704074:1804758148",
+      "osm:228874662:1804758148:1804758147",
+      "osm:169308369:1804758147:7746796030",
+      "osm:830039987:7746796030:7746796026",
+      "osm:830039986:7746796026:356621197",
+      "osm:830039988:356621197:7746796028",
+      "osm:445296791:7746796028:8176664106",
+      "osm:878933832:8176664106:747534614",
+      "osm:263478538:747534614:2473728045",
+      "osm:244817689:2473728045:2401173415",
+      "osm:244817691:2401173415:2401173413",
+      "osm:263478539:2401173413:9277939848",
+      "osm:1005591080:9277939848:759904794",
+      "osm:376956482:759904794:660546049",
+      "osm:376956483:660546049:3803298188",
+      "osm:27586881:3803298188:356621194",
+      "osm:154653642:356621194:1546703649"
+    ],
+    "detour_loop_camera_road_ids": [
+      "osm:258606925:773698877:2375361548",
+      "osm:228874511:2375361548:3797821171",
+      "osm:1005589418:3797821171:9277920729",
+      "osm:376342434:9277920729:780931939",
+      "osm:62629509:780931939:780931933",
+      "osm:62629509:780931933:1546703664",
+      "osm:62629509:1546703664:392539503",
+      "osm:34229979:392539503:2690932032",
+      "osm:490521449:2690932032:353789577",
+      "osm:31621366:353789577:2643227563",
+      "osm:526073794:2643227563:5116616898",
+      "osm:259007324:5116616898:780931924",
+      "osm:259007326:780931924:659021930",
+      "osm:154646992:659021930:11609736123",
+      "osm:1249001566:11609736123:2690910312",
+      "osm:263472902:2690910312:1671470442",
+      "osm:263472901:1671470442:10281840216",
+      "osm:1124369025:10281840216:392534675",
+      "osm:259158242:392534675:1674355581",
+      "osm:259158242:1674355581:2645141435",
+      "osm:490522366:2645141435:654043012"
+    ]
+  },
+  "key_stops_in_zones": [
+    {
+      "stop_id": "osm:node:1597221357",
+      "name": "33 микрорайон",
+      "position": [
+        73.4410433,
+        61.2560906
+      ],
+      "zones": [
+        "shared_jam_corridor"
+      ]
+    },
+    {
+      "stop_id": "osm:node:1546703647",
+      "name": "ДК Строитель",
+      "position": [
+        73.4105425,
+        61.2505737
+      ],
+      "zones": [
+        "detour_corridor"
+      ]
+    },
+    {
+      "stop_id": "osm:node:1671563177",
+      "name": "Газпром",
+      "position": [
+        73.4048932,
+        61.2468649
+      ],
+      "zones": [
+        "detour_corridor"
+      ]
+    },
+    {
+      "stop_id": "surgut-demo:start-32mkr",
+      "name": "ул. 30 лет Победы / Быстринская (старт)",
+      "position": [
+        73.4463722,
+        61.2569518
+      ],
+      "zones": [
+        "shared_jam_corridor"
+      ]
+    },
+    {
+      "stop_id": "osm:node:1670061986",
+      "name": "магазин 1000 мелочей",
+      "position": [
+        73.40064,
+        61.2521484
+      ],
+      "zones": [
+        "web_camera"
+      ]
+    },
+    {
+      "stop_id": "osm:node:1664004381",
+      "name": "улица 50 лет ВЛКСМ",
+      "position": [
+        73.4000304,
+        61.2533618
+      ],
+      "zones": [
+        "web_camera"
+      ]
+    },
+    {
+      "stop_id": "osm:node:1661939098",
+      "name": "32 микрорайон",
+      "position": [
+        73.4421819,
+        61.2559889
+      ],
+      "zones": [
+        "shared_jam_corridor"
+      ]
+    },
+    {
+      "stop_id": "surgut-demo:end-32mkr",
+      "name": "ул. 30 лет Победы / Быстринская (финиш)",
+      "position": [
+        73.4463722,
+        61.2569518
+      ],
+      "zones": [
+        "shared_jam_corridor"
+      ]
+    },
+    {
+      "stop_id": "osm:node:3784605397",
+      "name": "проспект Ленина",
+      "position": [
+        73.4055941,
+        61.244553
+      ],
+      "zones": [
+        "detour_corridor"
+      ]
+    }
+  ]
+}

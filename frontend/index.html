@@ -10,18 +10,26 @@
 <body>
   <header class="masthead">
     <div class="brand">Transit Control</div>
-    <div class="mode">Демонстрационные данные</div>
+    <div class="mode" id="mode">Демонстрационные данные · fixture</div>
   </header>
 
   <main>
+    <nav class="report-nav" aria-label="Режим просмотра" id="report-nav" hidden>
+      <a id="mode-link" href="./saved-trips">Сохранённые рейсы</a>
+      <form action="./saved-trips" id="trip-picker" hidden>
+        <label for="trip-select">Рейс</label>
+        <select id="trip-select" name="trip"></select>
+        <button type="submit">Открыть</button>
+      </form>
+    </nav>
     <p id="load-status" role="status">Загружаем пример рейса…</p>
     <div id="preview" hidden>
       <div class="overview">
         <div>
-          <h1>Тестовый рейс</h1>
+          <h1 id="page-heading">Тестовый рейс</h1>
           <p id="scenario"></p>
         </div>
-        <dl class="metadata">
+        <dl class="metadata" id="fixture-metadata">
           <div><dt>Пример ключа</dt><dd id="replay-key"></dd></div>
           <div><dt>Модельное время</dt><dd id="model-time"></dd></div>
         </dl>
@@ -31,12 +39,13 @@
         <section class="panel" aria-labelledby="map-heading">
           <h2 id="map-heading">Схема маршрута</h2>
           <canvas id="map" width="920" height="370" role="img" aria-describedby="map-caption">
-            Учебная схема показывает план маршрута, остановки, точки GPS и границы схода.
+            Схема показывает план маршрута, остановки, точки GPS и границы схода.
           </canvas>
           <ul class="legend">
             <li><span class="symbol plan"></span>План</li>
             <li><span class="symbol gps"></span>GPS</li>
-            <li><span class="symbol event"></span>Границы схода</li>
+            <li id="estimated-legend" hidden><span class="symbol estimated"></span>Оценка между измерениями</li>
+            <li><span class="symbol event"></span>Доказательства схода</li>
             <li><span class="symbol stop"></span>Остановки</li>
           </ul>
           <p id="map-caption"></p>
@@ -45,13 +54,28 @@
         <section class="panel results" aria-labelledby="results-heading">
           <h2 id="results-heading">Пример анализа</h2>
           <p class="verdict" id="verdict"></p>
+          <dl class="metadata report-metadata" id="report-metadata" hidden>
+            <div><dt>Посещения</dt><dd id="stop-coverage"></dd></div>
+            <div><dt>Качество GPS</dt><dd id="data-quality"></dd></div>
+            <div><dt>Версия правил</dt><dd id="rules-revision"></dd></div>
+          </dl>
           <p id="reason"></p>
           <h3>События</h3>
           <ul id="events"></ul>
-          <h3>Пример проверки</h3>
-          <p id="validation"></p>
+          <div id="fixture-validation">
+            <h3>Пример проверки</h3>
+            <p id="validation"></p>
+          </div>
         </section>
       </div>
+
+      <section class="panel stops" aria-labelledby="stops-heading" id="stops-panel" hidden>
+        <h2 id="stops-heading">Остановки</h2>
+        <table>
+          <thead><tr><th scope="col">Остановка</th><th scope="col">План (UTC)</th><th scope="col">Факт (UTC)</th><th scope="col">Статус</th></tr></thead>
+          <tbody id="stops"></tbody>
+        </table>
+      </section>
 
       <details class="payload">
         <summary>Открыть данные общего контракта</summary>
