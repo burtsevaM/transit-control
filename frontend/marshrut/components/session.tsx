@@ -51,8 +51,53 @@ type Run = {
 export type CameraMode = "2D" | "3D" | "3F";
 type Transport = { seconds: number; playing: boolean };
 type Focus = { position: Coordinate };
-type Snapshot = { key: string; second: number; playing: boolean; rate: number; at: number; selected?: string };
+type Snapshot = { key: string; second: number; playing: boolean; rate: number; at: number; selected?: string; tripId?: string };
 const sessionKey = "marshrut.replay.v2";
+const mapViewKey = "marshrut.map-view.v1";
+const pendingJobKey = "marshrut.pending-job.v2";
+type PendingJob = { id: string; body?: string };
+
+function readPendingJob(): PendingJob | null {
+  try { return JSON.parse(sessionStorage.getItem(pendingJobKey) ?? "null"); } catch { return null; }
+}
+
+function savePendingJob(job: PendingJob | null) {
+  try {
+    if (job) sessionStorage.setItem(pendingJobKey, JSON.stringify(job));
+    else sessionStorage.removeItem(pendingJobKey);
+  } catch {}
+}
+
+async function startJob(job: PendingJob, signal: AbortSignal): Promise<SimRun> {
+  if (job.body !== undefined) {
+    const response = await fetch("/api/sim/run", {
+      method: "POST", headers: { "X-Marshrut-Job": job.id, Prefer: "respond-async" },
+      body: job.body, signal,
+    });
+    if (response.status !== 202) {
+      const value = await response.json();
+      if (!response.ok) throw new Error(value.error ?? "Расчёт не выполнен.");
+      return value as SimRun;
+    }
+    await response.json();
+  }
+  return resumeJob(job.id, signal);
+}
+
+async function resumeJob(job: string, signal: AbortSignal): Promise<SimRun> {
+  const url = "/api/sim/run?job=" + encodeURIComponent(job);
+  for (let retries = 0;; retries++) {
+    const response = await fetch(url, { signal });
+    if (response.status !== 202 && !(response.status === 404 && retries < 4)) {
+      const value = await response.json();
+      if (!response.ok) throw new Error(value.error ?? "Не удалось восстановить расчёт.");
+      return value as SimRun;
+    }
+    await new Promise<void>((resolve) => window.setTimeout(resolve, 400));
+    signal.throwIfAborted();
+  }
+}
+
 const emptyReport: Report = { stops: [], detected: [], passed: false, reasons: [] };
 
 function readSnapshot(): Snapshot | null {
@@ -163,7 +208,7 @@ function useSessionState() {
   const [draft, setDraft] = useState(defaultScenario);
   const [run, setRun] = useState<Run>({ scenario: defaultScenario, fleet: {}, source: "loading" });
   const [selected, selectVehicle] = useState("");
-  const [chosenTripId, setChosenTripId] = useState("");
+  const [chosenTripId, setTripIdState] = useState("");
   const [transport, setTransportState] = useState<Transport>({ seconds: 0, playing: false });
   const clock = useRef<ReplayClock>({ second: 0, at: 0, rate: 2, playing: false, limit: 0 });
   const getReplaySecond = useCallback((now = performance.now()) => replaySecond(clock.current, now), []);
@@ -189,6 +234,33 @@ function useSessionState() {
   const [simError, setSimError] = useState("");
   const [playbackRate, setRateState] = useState(2);
   const [fps, setFps] = useState(0);
+  const [mapViewReady, setMapViewReady] = useState(false);
+
+  useEffect(() => {
+    try {
+      const view = JSON.parse(sessionStorage.getItem(mapViewKey) ?? "null");
+      if (view) {
+        if (view.cameraMode === "2D" || view.cameraMode === "3D" || view.cameraMode === "3F") {
+          setCameraMode(view.cameraMode);
+        }
+        if (view.atmosphere === "day" || view.atmosphere === "dusk" || view.atmosphere === "night") {
+          setAtmosphere(view.atmosphere);
+        }
+        if (Number.isFinite(view.altitude)) setAltitude(view.altitude);
+        if (typeof view.routeFilter === "string") setRouteFilter(view.routeFilter);
+        if (typeof view.showPlan === "boolean") setShowPlan(view.showPlan);
+        if (typeof view.showGps === "boolean") setShowGps(view.showGps);
+      }
+    } catch {}
+    setMapViewReady(true);
+  }, []);
+
+  useEffect(() => {
+    if (!mapViewReady) return;
+    try {
+      sessionStorage.setItem(mapViewKey, JSON.stringify({ cameraMode, atmosphere, altitude, routeFilter, showPlan, showGps }));
+    } catch {}
+  }, [mapViewReady, cameraMode, atmosphere, altitude, routeFilter, showPlan, showGps]);
 
   const [defaultBusModelId, setDefaultBusModelId] =
     useState(DEFAULT_BUS_MODEL_ID);
@@ -250,13 +322,15 @@ function useSessionState() {
   const runningRequest = useRef<AbortController | null>(null);
   const runKey = useRef<string | null>(null);
   const selectedRef = useRef("");
+  const chosenTripRef = useRef("");
+  const pendingJob = useRef<string | null>(null);
   const saveSnapshot = useCallback(() => {
     if (!runKey.current) return;
     const state = clock.current;
     const at = Date.now();
     const snapshot: Snapshot = {
       key: runKey.current, second: getReplaySecond(), playing: state.playing,
-      rate: state.rate, at, selected: selectedRef.current,
+      rate: state.rate, at, selected: selectedRef.current, tripId: chosenTripRef.current,
     };
     try { sessionStorage.setItem(sessionKey, JSON.stringify(snapshot)); } catch {}
   }, [getReplaySecond]);
@@ -264,7 +338,14 @@ function useSessionState() {
   const setSelected = useCallback((id: string) => {
     selectedRef.current = id;
     selectVehicle(id);
-    setChosenTripId("");
+    chosenTripRef.current = "";
+    setTripIdState("");
+    saveSnapshot();
+  }, [saveSnapshot]);
+
+  const setChosenTripId = useCallback((id: string) => {
+    chosenTripRef.current = id;
+    setTripIdState(id);
     saveSnapshot();
   }, [saveSnapshot]);
 
@@ -333,10 +414,11 @@ function useSessionState() {
     const seconds = source === "import" ? limit : saved
       ? resumeSecond(saved.second, saved.playing, rate, saved.at, Date.now(), limit)
       : data.initialCursor;
-    const selectedId = saved?.selected && data.fleet[saved.selected] ? saved.selected : data.initialSelected;
+    const selectedId = saved?.selected === "" ? "" :
+      saved?.selected && data.fleet[saved.selected] ? saved.selected : data.initialSelected;
 
     setSimBundle(bundle);
-    setRouteFilter("");
+    setRouteFilter((filter) => saved && bundle.routes.some((route) => route.route_id === filter) ? filter : "");
     setRun({ scenario: data.scenario, fleet: data.fleet, start: data.start, source });
     if (bundle.settings) setDraft(bundle.settings);
     setDatasetIdState(bundle.id === "import" ? "local" : bundle.id);
@@ -346,40 +428,39 @@ function useSessionState() {
     clock.current.rate = rate;
     setRateState(rate);
     setSelected(selectedId);
+    const savedTrip = saved?.tripId;
+    if (savedTrip && bundle.buses.some((trip) => trip.trip_id === savedTrip && trip.vehicle_id === selectedId)) {
+      setChosenTripId(savedTrip);
+    }
     setTransport({ seconds, playing: source === "simulation" && (saved?.playing ?? true) });
     const focusTime = source === "simulation" ? Math.max(0, seconds - PRESENTATION_BUFFER_S) : seconds;
     const trip = activeSimTrips(bundle, focusTime).get(selectedId);
     setFocus({ position: tripPosition(trip, focusTime) ?? bundle.center });
     setEventId("");
     setQaResult(null);
-  }, [setSelected, setTransport]);
+  }, [setChosenTripId, setSelected, setTransport]);
 
   const requestRun = useCallback(async (
     input: object | null,
     saved: Snapshot | null = null,
+    resume: PendingJob | null = null,
   ) => {
     runningRequest.current?.abort();
+    const previousJob = pendingJob.current;
+    if (previousJob && previousJob !== resume?.id) {
+      void fetch("/api/sim/run?job=" + previousJob, { method: "DELETE" }).catch(() => {});
+    }
     const controller = new AbortController();
     runningRequest.current = controller;
+    const job = resume ?? (saved ? null : { id: crypto.randomUUID(), body: JSON.stringify(input) });
+    pendingJob.current = job?.id ?? null;
+    if (job) savePendingJob(job.body && job.body.length > 128_000 ? { id: job.id } : job);
     setSimLoading(true);
     setSimError("");
     try {
-      let result: SimRun;
-      if (saved) {
-        try {
-          result = await getJson<SimRun>(`/api/sim/run?key=${saved.key}`, { signal: controller.signal });
-        } catch (error) {
-          if (controller.signal.aborted) throw error;
-          saved = null;
-          result = await getJson<SimRun>("/api/sim/run", {
-            method: "POST", body: JSON.stringify({ preset: "surgut-showcase" }), signal: controller.signal,
-          });
-        }
-      } else {
-        result = await getJson<SimRun>("/api/sim/run", {
-          method: "POST", body: JSON.stringify(input), signal: controller.signal,
-        });
-      }
+      const result = job
+        ? await startJob(job, controller.signal)
+        : await getJson<SimRun>("/api/sim/run?key=" + saved!.key, { signal: controller.signal });
       if (controller.signal.aborted) return false;
       applySimBundle(hydrateRun(result), saved);
       return true;
@@ -387,14 +468,23 @@ function useSessionState() {
       if (!controller.signal.aborted) setSimError(error instanceof Error ? error.message : "Расчёт не выполнен.");
       return false;
     } finally {
-      if (runningRequest.current === controller && !controller.signal.aborted) setSimLoading(false);
+      if (runningRequest.current === controller && !controller.signal.aborted) {
+        pendingJob.current = null;
+        savePendingJob(null);
+        setSimLoading(false);
+      }
     }
   }, [applySimBundle]);
 
   useEffect(() => {
-    void requestRun({ preset: "surgut-showcase" }, readSnapshot());
+    const startTimer = window.setTimeout(() => {
+      const pending = readPendingJob();
+      if (pending) void requestRun(null, null, pending);
+      else void requestRun({ preset: "surgut-showcase" }, readSnapshot());
+    }, 0);
     window.addEventListener("pagehide", saveSnapshot);
     return () => {
+      window.clearTimeout(startTimer);
       runningRequest.current?.abort();
       window.removeEventListener("pagehide", saveSnapshot);
     };
@@ -423,7 +513,7 @@ function useSessionState() {
   const truth = useMemo(() => qaKey && qaResult?.run_id === qaKey
     ? truthRows(qaResult, selectedSimBus, run.start!) : undefined, [qaKey, qaResult, selectedSimBus, run.start]);
 
-  const reportCursor = run.source === "import" || chosenTripId ? Infinity : cursor;
+  const reportCursor = run.source === "import" ? Infinity : cursor;
   const qaEvents = qaKey && qaResult?.run_id === qaKey
     ? qaResult.ground_truth.find((trip) => trip.trip_id === selectedSimBus?.trip_id)?.executed_events
     : undefined;
@@ -436,6 +526,10 @@ function useSessionState() {
   const start = useCallback(() => requestRun({ settings: draft }), [draft, requestRun]);
   const cancelRun = useCallback(() => {
     runningRequest.current?.abort();
+    const job = pendingJob.current;
+    pendingJob.current = null;
+    savePendingJob(null);
+    if (job) void fetch("/api/sim/run?job=" + job, { method: "DELETE" }).catch(() => {});
     setSimLoading(false);
   }, []);
   const setDatasetId = useCallback((id: SimDatasetId) => {

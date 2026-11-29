@@ -4,19 +4,29 @@
 
 ## Запуск
 
-Из корня репозитория, если окружение ещё не создано:
+На Windows откройте `Запуск Marshrut.cmd` двойным нажатием из корня репозитория. Скрипт подготовит зависимости, соберёт NestJS и Next.js, дождётся готовности обоих процессов и откроет мониторинг. Ctrl+C в окне запуска останавливает стенд.
+
+Нужны Node.js 24+, Python 3.12 и браузер с WebGL 2. Для фоновой карты нужен доступ к OpenFreeMap. Геометрия улиц, здания, разметка и модели хранятся в проекте. [Атрибуция OpenStreetMap](https://www.openstreetmap.org/copyright)
+
+Для ручного запуска из корня подготовьте Python, укажите его абсолютный путь в `TRANSIT_SIM_PYTHON` и запустите BACK в одном терминале, WEB в другом.
 
 ```sh
 python3.12 -m venv .venv
 .venv/bin/python -m pip install -r requirements-dev.txt
-cd frontend/marshrut
-npm ci
-npm run dev -- --hostname 127.0.0.1
+export TRANSIT_SIM_PYTHON="$PWD/.venv/bin/python"
+npm --prefix backend/app ci
+npm --prefix backend/app run build
+npm --prefix backend/app start
 ```
 
-Нужны Node.js 22.18+, Python 3.12 и браузер с WebGL 2. Для фоновой карты нужны интернет и доступ к OpenFreeMap. Геометрия улиц, здания, разметка и модели загружаются из файлов проекта. Картография основана на данных OpenStreetMap, ODbL. [Атрибуция](https://www.openstreetmap.org/copyright)
+```sh
+npm --prefix frontend/marshrut ci
+npm --prefix frontend/marshrut run dev -- --hostname 127.0.0.1
+```
 
-Для production-сборки выполни `npm run build` и `npm start -- --hostname 127.0.0.1`. Запускай Next.js из этого каталога в полном checkout. Путь к интерпретатору можно переопределить через `TRANSIT_SIM_PYTHON`. `TRANSIT_SIM_RUNS_DIR` задаёт каталог сохранённых прогонов, по умолчанию используется `~/.cache/transit-marshrut/<checkout>`.
+В production для WEB используйте `npm --prefix frontend/marshrut run build` и `npm --prefix frontend/marshrut start -- --hostname 127.0.0.1`. Next.js проксирует SIM-запросы в NestJS на порт 8081. Адрес можно переопределить через `TRANSIT_BACK_URL`, каталог пакетов BACK через `TRANSIT_SIM_RUNS_DIR`. По умолчанию пакеты хранятся в `backend/app/.data/marshrut-runs`.
+
+F5 в той же вкладке возвращает сохранённый прогон, выбранный автобус и рейс, скорость, состояние воспроизведения и настройки карты. Если SIM ещё считает, вкладка восстанавливает задачу по её ID. Зачёт появляется по мере достижения конца рейса и модельного времени доставки последней точки.
 
 ## Симуляция и анализ
 
