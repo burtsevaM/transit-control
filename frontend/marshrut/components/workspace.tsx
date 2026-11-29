@@ -239,6 +239,16 @@ function Shell({ children }: { children: ReactNode }) {
     return raw.slice(0, 5);
   }, [run.start, run.scenario, cursor]);
 
+  const verdicts = useMemo(() => {
+    let passed = 0, failed = 0;
+    for (const trip of simBundle?.trips ?? []) {
+      if (trip.end_s > cursor) continue;
+      if (trip.math.verdict === "pass") passed++;
+      else failed++;
+    }
+    return { passed, failed };
+  }, [simBundle, cursor]);
+
   const activeRate = playbackRate;
   const showMonitoringDock =
     page === "/monitoring" &&
@@ -527,6 +537,7 @@ function Shell({ children }: { children: ReactNode }) {
                   ? `${simBundle.meta.vehicles} авт. · ${simBundle.meta.trips} рейсов`
                   : "Городская сеть"}
               </small>
+              {simBundle && <small role="status">Зачёт {verdicts.passed} · Незачёт {verdicts.failed}</small>}
             </div>
             <div className="sim-dock-scrubber">
               <input

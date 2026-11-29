@@ -11,6 +11,7 @@ import {
   type EventKind,
 } from "@/lib/telemetry";
 import { download } from "@/lib/download";
+import { simTripRows } from "@/lib/sim-adapter";
 import { useSession } from "./session";
 import { MapPanel, PanelRail, usePanels } from "./panels";
 
@@ -56,7 +57,7 @@ export function Trips() {
   const { reportTab: tab, departureIndex: entry } = preferences;
   const simBus = selectedSimBus;
   const tripEnd = simBus?.end_s ?? duration;
-  const unfinished = run.source === "loading" || (run.source === "simulation" && !chosenTripId && cursor < tripEnd);
+  const unfinished = run.source === "loading" || (run.source === "simulation" && cursor < tripEnd);
   const rows = selectedRows ?? [];
   const id = simBus?.trip_id
     ? simBus.trip_id
@@ -145,7 +146,7 @@ export function Trips() {
                 setSelected(event.target.value);
                 updatePreferences({ departureIndex: 0 });
                 const points = run.fleet[event.target.value] ?? [],
-                  lastPt = points.at(-1);
+                  lastPt = lastPoint(points, cursor);
                 if (lastPt) setFocus({ position: coordinate(lastPt) });
               }}
             >
@@ -182,11 +183,15 @@ export function Trips() {
               const trip = vehicleTrips.find((item) => item.trip_id === event.target.value);
               setChosenTripId(event.target.value);
               updatePreferences({ departureIndex: 0 });
-              const first = trip?.packets[0];
-              if (first) setFocus({ position: first.observation.position });
+              const point = trip && lastPoint(simTripRows(trip), cursor);
+              if (point) setFocus({ position: coordinate(point) });
             }}>
               <option value="">Рейс на шкале времени</option>
-              {vehicleTrips.map((trip) => <option key={trip.trip_id} value={trip.trip_id}>{trip.route_label} · {trip.trip_id}</option>)}
+              {vehicleTrips.map((trip) => (
+                <option key={trip.trip_id} value={trip.trip_id}>
+                  {trip.route_label} · {trip.trip_id} · {cursor < trip.end_s ? "Проверяется" : trip.math.verdict === "pass" ? "Зачёт" : "Незачёт"}
+                </option>
+              ))}
             </select>
           </label>}
           <h1>Рейс {id}</h1>
