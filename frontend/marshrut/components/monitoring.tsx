@@ -14,6 +14,7 @@ import {
   tripId,
 } from "@/lib/telemetry";
 import type { SimBusTrip, SimRouteGeometry } from "@/lib/sim-types";
+import { SIM_FLAG_DELAYED, sampleSimBusPose } from "@/lib/sim-adapter";
 import { useSession } from "./session";
 import { MapPanel, PanelRail, usePanels } from "./panels";
 import { GpsDetails, VehiclePanel } from "./vehicle-panels";
@@ -79,6 +80,11 @@ export function Monitoring() {
   const cursorWhole = Math.floor(cursor);
   const fleet = useMemo(() => {
     const fallbackRoute = getRoute(run.scenario.route);
+    const inJamWindow = Boolean(
+      simBundle?.jam_corridor.windows.some(
+        ([startS, endS]) => cursorWhole >= startS && cursorWhole <= endS,
+      ),
+    );
     return fleetIds.map((id, index) => {
       const simBus = simBusMap.get(id);
       const points = run.fleet[id] ?? [];
@@ -99,9 +105,19 @@ export function Monitoring() {
             last.second - previous.second <= 42 &&
             routeShape.length >= 2 &&
             distanceToRoute(coordinate(last), routeShape) >
-              run.scenario.threshold &&
+              Math.min(run.scenario.threshold, 60) &&
             distanceToRoute(coordinate(previous), routeShape) >
-              run.scenario.threshold)),
+              Math.min(run.scenario.threshold, 60))),
+      );
+      const simPose = simBus
+        ? sampleSimBusPose(simBus, cursorWhole, true)
+        : null;
+      const late = Boolean(
+        !departure &&
+          (offline ||
+            (simPose &&
+              ((simPose.flags & SIM_FLAG_DELAYED) !== 0 ||
+                (inJamWindow && simPose.speedKmh < 10)))),
       );
       const routeLabel = simBus?.route_label
         ? /^маршрут/i.test(simBus.route_label)
@@ -117,6 +133,7 @@ export function Monitoring() {
         last,
         offline,
         departure,
+        late,
         trip: tripLabel(id, index, simBus),
         routeLabel,
         routeBadge,
@@ -127,6 +144,7 @@ export function Monitoring() {
     run.fleet,
     run.scenario.route,
     run.scenario.threshold,
+    simBundle,
     simBusMap,
     simRouteMap,
     cursorWhole,
@@ -139,7 +157,9 @@ export function Monitoring() {
         .toLowerCase()
         .includes(query.trim().toLowerCase()) &&
       (tab === "all" ||
-        (tab === "offline" ? entry.offline : entry.departure || entry.offline)),
+        (tab === "offline"
+          ? entry.offline
+          : entry.departure || entry.late || entry.offline)),
   );
   const gaps = useMemo(
     () =>
@@ -260,7 +280,8 @@ export function Monitoring() {
                   ? fleet.length
                   : kind === "offline"
                     ? offline
-                    : fleet.filter((e) => e.departure || e.offline).length}
+                    : fleet.filter((e) => e.departure || e.late || e.offline)
+                        .length}
               </button>
             ))}
           </div>
@@ -280,22 +301,24 @@ export function Monitoring() {
                     {entry.routeLabel} · {entry.trip}
                   </small>
                 </span>
-                <small
+                <span
                   className={
-                    entry.offline
-                      ? "amber"
-                      : entry.departure
-                        ? "danger"
-                        : "teal"
+                    "status-chip " +
+                    (entry.departure
+                      ? "critical"
+                      : entry.late
+                        ? "warning"
+                        : "blue")
                   }
+                  title={entry.offline ? "Нет актуального сигнала GPS" : undefined}
                 >
-                  <i className="dot" />
-                  {entry.offline
-                    ? "Нет GPS"
-                    : entry.departure
-                      ? "Сход"
-                      : "В пути"}
-                </small>
+                  <i className="dot" aria-hidden="true" />
+                  {entry.departure
+                    ? "Сбился с пути"
+                    : entry.late
+                      ? "Опаздывает"
+                      : "Вовремя"}
+                </span>
               </button>
             ))}
             {!visibleFleet.length && (
@@ -304,10 +327,10 @@ export function Monitoring() {
           </div>
           <small className="muted">
             {simBundle
-              ? `${simBundle.title} · SIM v2${simBundle.meta.synthetic ? " (синтетика)" : ""}`
+              ? "Сургут · маршрутная сеть"
               : run.source === "import"
                 ? "Данные из файла"
-                : "Данные симулятора"}
+                : "Учебный сценарий"}
           </small>
         </div>
       </MapPanel>

@@ -35,6 +35,7 @@ import {
   routeMeasure,
 } from "@/lib/vehicle-status";
 import { simBundleToSessionData, simBusToReport } from "@/lib/sim-adapter";
+import type { BusModelPreset } from "@/lib/bus-models";
 import type {
   AtmospherePreset,
   SimBundle,
@@ -164,12 +165,68 @@ function useSessionState() {
     useState<SimDatasetId>("surgut-showcase");
   const [simBundle, setSimBundle] = useState<SimBundle | null>(null);
   const [cartography, setCartography] = useState<SimCartography | null>(null);
-  const [atmosphere, setAtmosphere] = useState<AtmospherePreset>("dusk");
+  const [atmosphere, setAtmosphere] = useState<AtmospherePreset>("day");
   const [showQaTruth, setShowQaTruth] = useState(false);
+  const [showDevTools, setShowDevTools] = useState(false);
   const [simLoading, setSimLoading] = useState(false);
   const [simError, setSimError] = useState("");
-  const [playbackRate, setPlaybackRate] = useState(15);
+  const [playbackRate, setPlaybackRate] = useState(2);
   const [fps, setFps] = useState(0);
+
+  const [defaultBusModelId, setDefaultBusModelId] =
+    useState("procedural-liaz");
+  const [busModelOverrides, setBusModelOverrides] = useState<
+    Record<string, string>
+  >({});
+  const [customBusModels, setCustomBusModels] = useState<BusModelPreset[]>([]);
+  const customModelUrls = useRef<string[]>([]);
+
+  useEffect(() => {
+    const urls = customModelUrls.current;
+    return () => {
+      for (const url of urls) URL.revokeObjectURL(url);
+    };
+  }, []);
+
+  const setBusModelForVehicle = useCallback(
+    (vehicleId: string, modelId: string | null) => {
+      setBusModelOverrides((prev) => {
+        if (modelId === null) {
+          if (!(vehicleId in prev)) return prev;
+          const next = { ...prev };
+          delete next[vehicleId];
+          return next;
+        }
+        return { ...prev, [vehicleId]: modelId };
+      });
+    },
+    [],
+  );
+
+  const registerCustomBusModel = useCallback(
+    (file: File, targetVehicleId?: string) => {
+      const url = URL.createObjectURL(file);
+      customModelUrls.current.push(url);
+      const cleanName =
+        file.name.replace(/\.(glb|gltf)$/i, "").trim() || "Своя 3D-модель";
+      const id = `custom-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+      const preset: BusModelPreset = {
+        id,
+        name: cleanName,
+        url,
+        description: `Загружено из Blender (${file.name})`,
+        isCustom: true,
+      };
+      setCustomBusModels((prev) => [...prev, preset]);
+      if (targetVehicleId) {
+        setBusModelForVehicle(targetVehicleId, id);
+      } else {
+        setDefaultBusModelId(id);
+      }
+      return id;
+    },
+    [setBusModelForVehicle],
+  );
 
   const bundleCache = useRef<Partial<Record<SimDatasetId, SimBundle>>>({});
 
@@ -413,12 +470,20 @@ function useSessionState() {
     setAtmosphere,
     showQaTruth,
     setShowQaTruth,
+    showDevTools,
+    setShowDevTools,
     simLoading,
     simError,
     playbackRate,
     setPlaybackRate,
     fps,
     setFps,
+    defaultBusModelId,
+    setDefaultBusModelId,
+    busModelOverrides,
+    setBusModelForVehicle,
+    customBusModels,
+    registerCustomBusModel,
   };
 }
 

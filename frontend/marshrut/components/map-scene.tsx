@@ -29,10 +29,6 @@ import {
   type Coordinate,
   type PlaybackPoint,
 } from "@/lib/telemetry";
-import {
-  sampleSimBusPose,
-  SIM_FLAG_DEVIATION,
-} from "@/lib/sim-adapter";
 import { reliableSamples } from "@/lib/vehicle-status";
 import type { AtmospherePreset } from "@/lib/sim-types";
 import { useSession } from "./session";
@@ -45,13 +41,27 @@ import {
 import {
   addGpsLayers,
   altitudeToZoom,
+  applyRightHandLaneOffset,
   blendPose,
+  classifySimBusTone,
+  compileRoutePath,
   createDroneChaseState,
   diagnostics,
+  extractForwardPath,
+  extractOffRouteForwardPath,
   followCamera,
+  projectOntoRoute,
+  resolveBusHeadwaySpacing,
+  RIGHT_HAND_LANE_OFFSET_M,
+  sampleRouteAtArcLength,
+  sampleSmoothSimBusPose,
   sampleTruth,
   zoomToAltitude,
+  type BusMotionCache,
+  type CompiledRoutePath,
+  type HeadwayAdjustableBus,
 } from "./map-motion";
+import { smoothPolyline } from "./road-infrastructure";
 import {
   SURGUT_ORIGIN,
   ThreeSurgutLayer,
@@ -123,20 +133,24 @@ function addOverlayLayers(
     id: "route-casing",
     type: "line",
     source: "routes",
-    filter: ["in", ["get", "kind"], ["literal", ["plan", "actual", "deviation", "traffic"]]],
+    filter: [
+      "in",
+      ["get", "kind"],
+      ["literal", ["plan", "actual", "deviation"]],
+    ],
     layout: { "line-cap": "round", "line-join": "round" },
     paint: {
       "line-color": palette.routeCasing,
-      "line-opacity": 0.65,
-      "line-width": widthFor(10.5),
+      "line-opacity": 0.34,
+      "line-width": widthFor(8.4),
     },
   });
 
   const routeSpecs: ReadonlyArray<[string, string, number, number]> = [
-    ["plan", palette.routePlan, 6.2, 0.72],
-    ["actual", palette.routeActual, 4.2, 0.9],
-    ["traffic", palette.routeTraffic, 8.2, 0.85],
-    ["deviation", palette.routeDeviation, 5.8, 0.95],
+    ["plan", palette.routePlan, 5.2, 0.38],
+    ["actual", palette.routeActual, 3.4, 0.62],
+    ["traffic", "#f59e0b", 6.2, 0.24],
+    ["deviation", palette.routeDeviation, 5.4, 0.92],
   ];
 
   for (const [kind, color, width, opacity] of routeSpecs) {
@@ -162,9 +176,9 @@ function addOverlayLayers(
     layout: { "line-cap": "round", "line-join": "round" },
     paint: {
       "line-color": palette.routeQaTruth,
-      "line-width": widthFor(3.6),
+      "line-width": widthFor(3.2),
       "line-dasharray": [3, 2],
-      "line-opacity": 0.9,
+      "line-opacity": 0.88,
     },
   });
 
@@ -174,7 +188,17 @@ function addOverlayLayers(
     source: "telemetry",
     filter: ["==", ["get", "kind"], "stop"],
     paint: {
-      "circle-radius": ["interpolate", ["linear"], ["zoom"], 12, 2.5, 16, 4.5, 19, 6],
+      "circle-radius": [
+        "interpolate",
+        ["linear"],
+        ["zoom"],
+        12,
+        2.5,
+        16,
+        4.5,
+        19,
+        6,
+      ],
       "circle-color": palette.stopFill,
       "circle-stroke-width": 2,
       "circle-stroke-color": palette.stopStroke,
@@ -187,9 +211,9 @@ function addOverlayLayers(
     source: "telemetry",
     filter: ["==", ["get", "kind"], "event"],
     paint: {
-      "circle-radius": 8,
+      "circle-radius": 7.5,
       "circle-color": ["get", "color"],
-      "circle-stroke-width": 2.5,
+      "circle-stroke-width": 2.2,
       "circle-stroke-color": "#ffffff",
     },
   });
@@ -198,7 +222,11 @@ function addOverlayLayers(
     id: "event-labels",
     type: "symbol",
     source: "telemetry",
-    filter: ["all", ["==", ["get", "kind"], "event"], ["!=", ["get", "label"], ""]],
+    filter: [
+      "all",
+      ["==", ["get", "kind"], "event"],
+      ["!=", ["get", "label"], ""],
+    ],
     layout: {
       "text-field": ["get", "label"],
       "text-font": ["Noto Sans Bold"],
@@ -209,15 +237,15 @@ function addOverlayLayers(
     },
     paint: {
       "text-color": "#ffffff",
-      "text-halo-color": "#0f172a",
+      "text-halo-color": "#1e293b",
       "text-halo-width": 2,
     },
   });
 
   addGpsLayers(map);
 
-  // Add native Three.js WebGL2 3D layer on top (861 shadow-casting buildings, instanced GLB fleet,
-  // Park za Saymoy shelter, animated glowing 3D route corridors, and single-draw-call GPU HUD billboards)
+  // Native Three.js WebGL2 3D layer (buildings, asphalt roads & markings, trees,
+  // swappable instanced bus models, dynamic 45m forward path ribbon, GPU HUD pills)
   map.addLayer(threeLayer);
 }
 
@@ -237,6 +265,8 @@ function sampleLocalPose(
   return blendPose(before, after, frac);
 }
 
+type FrameBusEntry = RenderBusState & HeadwayAdjustableBus;
+
 export default function MapScene({
   page,
   onVehicleSelect,
@@ -250,6 +280,7 @@ export default function MapScene({
   const mapRef = useRef<MapLibreMap | null>(null);
   const threeLayerRef = useRef<ThreeSurgutLayer | null>(null);
   const droneStateRef = useRef(createDroneChaseState());
+  const busMotionCacheRef = useRef<BusMotionCache>(new Map());
   const activeBusesRef = useRef<RenderBusState[]>([]);
   const lastFocusRef = useRef<object | null>(null);
   const lastPageRef = useRef("");
@@ -284,8 +315,12 @@ export default function MapScene({
     cartography,
     atmosphere,
     showQaTruth,
+    showDevTools,
     playbackRate,
     setFps,
+    defaultBusModelId,
+    busModelOverrides,
+    customBusModels,
   } = useSession();
 
   const mode3d = cameraMode !== "2D";
@@ -301,6 +336,64 @@ export default function MapScene({
     };
   }, [cursor]);
 
+  const runScenario = run.scenario;
+  const mapScenario = page === "/simulator" ? draft : runScenario;
+  const localRoute = useMemo(() => {
+    try {
+      return getRoute(mapScenario.route);
+    } catch {
+      return getRoute("12");
+    }
+  }, [mapScenario.route]);
+
+  // Precompute smoothly rounded arc-length route paths (for corner-smooth motion & 45m forward ribbon)
+  const compiledSimRoutes = useMemo(() => {
+    const map = new Map<string, CompiledRoutePath>();
+    if (!simBundle) return map;
+    for (const r of simBundle.routes) {
+      const compiled = compileRoutePath(r.coordinates, SURGUT_ORIGIN);
+      if (compiled) map.set(r.route_id, compiled);
+    }
+    return map;
+  }, [simBundle]);
+
+  const compiledLocalRoute = useMemo(
+    () => compileRoutePath(localRoute.shape, SURGUT_ORIGIN),
+    [localRoute.shape],
+  );
+
+  // Extract static world route lines + stop coordinates for 3D road infrastructure (rebuilt only on dataset change)
+  const worldRoadContext = useMemo(() => {
+    const routeLines: Coordinate[][] = [];
+    const stops: Coordinate[] = [];
+    if (simBundle) {
+      const seenStops = new Set<string>();
+      for (const r of simBundle.routes) {
+        if (r.coordinates.length >= 2) {
+          routeLines.push(smoothPolyline(r.coordinates, 2, 0.25));
+        }
+        for (const s of r.stops) {
+          if (seenStops.has(s.stop_id)) continue;
+          seenStops.add(s.stop_id);
+          stops.push(s.position);
+        }
+      }
+    } else {
+      if (localRoute.shape.length >= 2) {
+        routeLines.push(smoothPolyline(localRoute.shape, 2, 0.25));
+      }
+      for (const s of plannedStops(mapScenario)) {
+        stops.push(s.position);
+      }
+    }
+    return { routeLines, stops };
+  }, [simBundle, localRoute.shape, mapScenario]);
+
+  const simBundleStartMs = useMemo(
+    () => (simBundle ? Date.parse(simBundle.meta.start_at) : NaN),
+    [simBundle],
+  );
+
   const latestRef = useRef({
     onVehicleSelect,
     onMapClear,
@@ -313,6 +406,10 @@ export default function MapScene({
     selected,
     run,
     simBundle,
+    simBundleStartMs,
+    compiledSimRoutes,
+    compiledLocalRoute,
+    reportDetected: report.detected,
     cursor,
     duration,
     playing: transport.playing,
@@ -333,6 +430,10 @@ export default function MapScene({
       selected,
       run,
       simBundle,
+      simBundleStartMs,
+      compiledSimRoutes,
+      compiledLocalRoute,
+      reportDetected: report.detected,
       cursor,
       duration,
       playing: transport.playing,
@@ -351,6 +452,10 @@ export default function MapScene({
     selected,
     run,
     simBundle,
+    simBundleStartMs,
+    compiledSimRoutes,
+    compiledLocalRoute,
+    report.detected,
     cursor,
     duration,
     transport.playing,
@@ -358,16 +463,6 @@ export default function MapScene({
     draft.rate,
     showQaTruth,
   ]);
-
-  const runScenario = run.scenario;
-  const mapScenario = page === "/simulator" ? draft : runScenario;
-  const localRoute = useMemo(() => {
-    try {
-      return getRoute(mapScenario.route);
-    } catch {
-      return getRoute("12");
-    }
-  }, [mapScenario.route]);
 
   const selectedRows = run.fleet[selected];
   const truthRows = simulation ? run.truth?.[selected] : undefined;
@@ -388,7 +483,7 @@ export default function MapScene({
     page === "/simulator" &&
     (run.source !== "simulation" || draft.route !== runScenario.route);
 
-  // Build routes GeoJSON + Three.js glowing 3D corridor payloads
+  // Build smoothed GeoJSON lines + clean matte Three.js corridor payloads
   const { linesGeoJson, corridors } = useMemo<{
     linesGeoJson: FeatureCollection;
     corridors: CorridorPayload;
@@ -401,16 +496,19 @@ export default function MapScene({
     const qaTruth: Coordinate[][] = [];
 
     if (simBundle) {
-      // Planned routes from real Surgut SIM v2 bundle
       const selectedBus = simBundle.buses.find((b) => b.vehicle_id === selected);
       const selectedRouteId = selectedBus?.route_id;
 
       for (const r of simBundle.routes) {
         if (r.coordinates.length >= 2) {
-          features.push(lineFeature(r.coordinates, "plan"));
-          // Highlight active route (or all routes if <= 3) as elevated 3D glowing corridor
-          if (!selectedRouteId || r.route_id === selectedRouteId || simBundle.routes.length <= 2) {
-            planned.push(r.coordinates);
+          const rounded = smoothPolyline(r.coordinates, 2, 0.25);
+          features.push(lineFeature(rounded, "plan"));
+          if (
+            !selectedRouteId ||
+            r.route_id === selectedRouteId ||
+            simBundle.routes.length <= 2
+          ) {
+            planned.push(rounded);
           }
         }
       }
@@ -422,8 +520,9 @@ export default function MapScene({
       if (jamActive) {
         for (const seg of simBundle.jam_corridor.coordinates) {
           if (seg.length >= 2) {
-            features.push(lineFeature(seg, "traffic"));
-            jam.push(seg);
+            const rounded = smoothPolyline(seg, 2, 0.25);
+            features.push(lineFeature(rounded, "traffic"));
+            jam.push(rounded);
           }
         }
       }
@@ -438,12 +537,17 @@ export default function MapScene({
           }
         }
         if (trackPts.length >= 2) {
-          features.push(lineFeature(trackPts, "actual"));
-          actual.push(trackPts);
+          const rounded = smoothPolyline(trackPts, 1, 0.25);
+          features.push(lineFeature(rounded, "actual"));
+          actual.push(rounded);
         }
 
         // Optional QA ground truth ribbon (opt-in toggle only)
-        if (showQaTruth && selectedBus.qa_truth && selectedBus.qa_truth.t.length >= 2) {
+        if (
+          showQaTruth &&
+          selectedBus.qa_truth &&
+          selectedBus.qa_truth.t.length >= 2
+        ) {
           const qaPts: Coordinate[] = [];
           const qa = selectedBus.qa_truth;
           for (let i = 0; i < qa.t.length; i++) {
@@ -469,7 +573,7 @@ export default function MapScene({
             2,
             Math.ceil(dev.track.length * (page === "/trips" ? 1 : frac)),
           );
-          const seg = dev.track.slice(0, shownCount);
+          const seg = smoothPolyline(dev.track.slice(0, shownCount), 2, 0.25);
           if (seg.length >= 2) {
             features.push(lineFeature(seg, "deviation"));
             deviations.push(seg);
@@ -477,10 +581,10 @@ export default function MapScene({
         }
       }
     } else {
-      // Local / demo / imported track fallback
       if (localRoute.shape.length >= 2) {
-        features.push(lineFeature(localRoute.shape, "plan"));
-        planned.push(localRoute.shape);
+        const rounded = smoothPolyline(localRoute.shape, 2, 0.25);
+        features.push(lineFeature(rounded, "plan"));
+        planned.push(rounded);
       }
       if (selectedRows && (!preview || simulation)) {
         const withoutOutliers = new Set(
@@ -492,8 +596,9 @@ export default function MapScene({
             : reliableSamples(selectedRows, mapCursor, report.detected),
           withoutOutliers,
         )) {
-          features.push(lineFeature(segment, "actual"));
-          actual.push(segment);
+          const rounded = smoothPolyline(segment, 1, 0.25);
+          features.push(lineFeature(rounded, "actual"));
+          actual.push(rounded);
         }
         for (const event of displayedReport.detected.filter(
           (e) => e.kind === "deviation",
@@ -508,9 +613,13 @@ export default function MapScene({
             1,
             (Date.parse(until.timestamp) - Date.parse(event.from)) / spanMs,
           );
-          const shown = event.track.slice(
-            0,
-            Math.max(1, 1 + Math.floor(ratio * (event.track.length - 1))),
+          const shown = smoothPolyline(
+            event.track.slice(
+              0,
+              Math.max(1, 1 + Math.floor(ratio * (event.track.length - 1))),
+            ),
+            2,
+            0.25,
           );
           if (shown.length >= 2) {
             features.push(lineFeature(shown, "deviation"));
@@ -522,8 +631,9 @@ export default function MapScene({
             .filter((p) => p.second <= cursor && isActive(shownEvent, p.second))
             .map(coordinate);
           if (section.length > 1) {
-            features.push(lineFeature(section, "traffic"));
-            jam.push(section);
+            const rounded = smoothPolyline(section, 2, 0.25);
+            features.push(lineFeature(rounded, "traffic"));
+            jam.push(rounded);
           }
         }
       }
@@ -551,7 +661,7 @@ export default function MapScene({
     shownEvent,
   ]);
 
-  // Build stops + deviation/event point features (zero DOM vehicle markers!)
+  // Build stops + deviation/event point features (zero DOM vehicle markers)
   const pointsGeoJson = useMemo<FeatureCollection>(() => {
     const features: Feature[] = [];
 
@@ -566,7 +676,6 @@ export default function MapScene({
           );
         }
       }
-      // Confirmed MATH deviation callout markers on /trips or active deviations
       for (const bus of simBundle.buses) {
         if (page === "/trips" && bus.vehicle_id !== selected) continue;
         for (const dev of bus.math?.deviations ?? []) {
@@ -576,7 +685,7 @@ export default function MapScene({
             pointFeature(peak, {
               kind: "event",
               label: `Сход ${Math.round(dev.max_distance_m)} м`,
-              color: "#ff3b4e",
+              color: "#dc2626",
             }),
           );
         }
@@ -594,7 +703,7 @@ export default function MapScene({
             pointFeature(eventPosition(draft, event), {
               kind: "event",
               label: `${index + 1}. ${labels[event.kind]}`,
-              color: "#f59e0b",
+              color: "#ea580c",
             }),
           );
         }
@@ -606,7 +715,7 @@ export default function MapScene({
               pointFeature(e.position, {
                 kind: "event",
                 label: page === "/trips" ? `${e.distance} м` : "",
-                color: "#e64043",
+                color: "#dc2626",
               }),
             );
           }
@@ -615,9 +724,18 @@ export default function MapScene({
     }
 
     return { type: "FeatureCollection", features };
-  }, [simBundle, page, selected, mapCursor, mapScenario, draft, preview, report.detected]);
+  }, [
+    simBundle,
+    page,
+    selected,
+    mapCursor,
+    mapScenario,
+    draft,
+    preview,
+    report.detected,
+  ]);
 
-  // 1. Mount MapLibre GL JS + Three.js 3D Surgut custom layer (keyless, zero Mapbox token!)
+  // 1. Mount MapLibre GL JS + Three.js 3D Surgut custom layer (keyless, zero Mapbox token)
   useEffect(() => {
     const el = container.current;
     if (!el) return;
@@ -687,7 +805,6 @@ export default function MapScene({
     });
 
     map.on("error", (ev) => {
-      // Non-fatal tile load hiccups shouldn't block the 3D scene if already loaded
       if (!map.loaded() && ev.error) {
         console.warn("MapLibre warning:", ev.error.message || ev.error);
       }
@@ -744,14 +861,29 @@ export default function MapScene({
     layer.setMode3D(mode3d);
   }, [ready, atmosphere, mode3d]);
 
-  // 3. Feed 861 Surgut 3D buildings from SimCartography into Three.js layer
+  // 3. Feed Surgut buildings, realistic roads & markings, and greenery into Three.js layer
   useEffect(() => {
     const layer = threeLayerRef.current;
     if (!layer || !ready) return;
-    layer.setCartography(cartography);
-  }, [ready, cartography]);
+    layer.setWorldContext(
+      cartography,
+      worldRoadContext.routeLines,
+      worldRoadContext.stops,
+    );
+  }, [ready, cartography, worldRoadContext]);
 
-  // 4. Feed GeoJSON routes/stops & Three.js animated 3D corridors
+  // 4. Instant hot-swap of global + per-bus 3D bus models & custom Blender .glb uploads
+  useEffect(() => {
+    const layer = threeLayerRef.current;
+    if (!layer || !ready) return;
+    layer.setBusModels({
+      defaultModelId: defaultBusModelId,
+      overrides: busModelOverrides,
+      customModels: customBusModels,
+    });
+  }, [ready, defaultBusModelId, busModelOverrides, customBusModels]);
+
+  // 5. Feed GeoJSON routes/stops & clean matte Three.js corridors
   useEffect(() => {
     const map = mapRef.current;
     const layer = threeLayerRef.current;
@@ -763,7 +895,7 @@ export default function MapScene({
     layer.setCorridors(corridors);
   }, [ready, linesGeoJson, pointsGeoJson, corridors]);
 
-  // 5. Diagnostic GPS overlay sync
+  // 6. Diagnostic GPS overlay sync
   useEffect(() => {
     const map = mapRef.current;
     if (!map || !ready) return;
@@ -801,7 +933,7 @@ export default function MapScene({
     selected,
   ]);
 
-  // 6. Camera mode (2D / 3D / 3F), focus jumps, altitude buttons, and page padding
+  // 7. Camera mode (2D / 3D / 3F), focus jumps, altitude buttons, and page padding
   useEffect(() => {
     const map = mapRef.current;
     if (!map || !ready) return;
@@ -892,7 +1024,6 @@ export default function MapScene({
         duration: 260,
       });
     } else {
-      // 2D <-> 3D toggle
       map.easeTo({
         pitch: targetPitch,
         duration: 360,
@@ -904,7 +1035,11 @@ export default function MapScene({
     lastAltitudeRef.current = altitude;
   }, [ready, altitude, mode3d, following, focus, page]);
 
-  // 7. 60 FPS requestAnimationFrame loop: smooth fleet interpolation + 3F Drone Chase + FPS reporting
+  // 8. 60 FPS animation loop:
+  //    - Arc-length path-constrained motion along rounded curves
+  //    - +2.2m right-hand lane offset & logical anti-overlap headway spacing
+  //    - 45m dynamic Tesla-style forward path ribbon
+  //    - Close 3rd-person 3F drone chase camera
   useEffect(() => {
     if (!ready) return;
     let rafId = 0;
@@ -932,7 +1067,7 @@ export default function MapScene({
 
       const st = latestRef.current;
 
-      // Compute smooth sub-frame playback timestamp (true 60 FPS motion between 10 Hz React ticks)
+      // Smooth sub-frame playback timestamp between 10 Hz React ticks
       let t = st.cursor;
       if (st.playing && st.run.source === "simulation") {
         const elapsedSinceSync = Math.max(
@@ -947,8 +1082,9 @@ export default function MapScene({
         );
       }
 
-      const buses: RenderBusState[] = [];
-      let selectedBusState: RenderBusState | null = null;
+      const frameBuses: FrameBusEntry[] = [];
+      let selectedEntry: FrameBusEntry | null = null;
+      const motionCache = busMotionCacheRef.current;
 
       if (st.page !== "/trips") {
         if (st.simBundle) {
@@ -957,27 +1093,27 @@ export default function MapScene({
           );
           for (let i = 0; i < st.simBundle.buses.length; i++) {
             const bus = st.simBundle.buses[i];
-            const pose = sampleSimBusPose(bus, t, true);
+            const routePath = st.compiledSimRoutes.get(bus.route_id);
+            const pose = sampleSmoothSimBusPose(
+              bus,
+              t,
+              routePath,
+              dt,
+              motionCache,
+              RIGHT_HAND_LANE_OFFSET_M,
+            );
             if (!pose || !pose.active) continue;
 
-            let tone: BusHudTone = "normal";
-            const inMathDev =
-              (pose.flags & SIM_FLAG_DEVIATION) !== 0 ||
-              Boolean(
-                bus.math?.deviations.some(
-                  (d) => t >= d.start_s && t <= d.end_s,
-                ),
-              );
-            if (inMathDev) {
-              tone = "deviation";
-            } else if (pose.quality === "unknown") {
-              tone = "gap";
-            } else if (jamActive && pose.speedKmh < 14) {
-              tone = "jam";
-            }
+            const tone: BusHudTone = classifySimBusTone(
+              bus,
+              pose,
+              t,
+              st.simBundleStartMs,
+              jamActive,
+            );
 
             const isSel = bus.vehicle_id === st.selected;
-            const entry: RenderBusState = {
+            const entry: FrameBusEntry = {
               id: bus.vehicle_id,
               routeLabel: bus.route_label || bus.route_id,
               lon: pose.lon,
@@ -986,59 +1122,172 @@ export default function MapScene({
               speedKmh: pose.speedKmh,
               tone,
               selected: isSel,
+              onRoute: pose.onRoute,
+              routeS: pose.routeS,
+              routePath: pose.routePath,
             };
-            buses.push(entry);
-            if (isSel) selectedBusState = entry;
+            frameBuses.push(entry);
+            if (isSel) selectedEntry = entry;
           }
         } else {
           // Local simulator / demo / import mode
           const routeLabel = st.run.scenario.route.split("-")[0] || "12";
+          const localRoutePath = st.compiledLocalRoute;
+          const runStartMs = st.run.start ?? NaN;
+
           for (const [id, rows] of Object.entries(st.run.fleet)) {
             const isSel = id === st.selected;
             const truthList =
               st.page === "/simulator" && isSel ? st.run.truth?.[id] : undefined;
-            const pose = truthList
+            const rawPose = truthList
               ? sampleTruth(truthList, t)
               : sampleLocalPose(rows, t);
-            if (!pose) continue;
+            if (!rawPose) continue;
 
-            const age = t - pose.second;
-            const tone: BusHudTone = age > 42 ? "gap" : "normal";
-            const entry: RenderBusState = {
+            let lon = rawPose.longitude;
+            let lat = rawPose.latitude;
+            let headingDeg = rawPose.course;
+            let onRoute = false;
+            let routeS: number | null = null;
+            let distToRoute = 0;
+
+            if (localRoutePath) {
+              const prevMem = motionCache.get(id);
+              const proj = projectOntoRoute(
+                localRoutePath,
+                lon,
+                lat,
+                headingDeg,
+                prevMem?.lastS,
+              );
+              distToRoute = proj.distanceM;
+              if (proj.distanceM <= 35) {
+                const curved = sampleRouteAtArcLength(
+                  localRoutePath,
+                  proj.s,
+                  RIGHT_HAND_LANE_OFFSET_M,
+                );
+                lon = curved.lon;
+                lat = curved.lat;
+                headingDeg = curved.headingDeg;
+                onRoute = true;
+                routeS = proj.s;
+              } else {
+                const shifted = applyRightHandLaneOffset(
+                  lon,
+                  lat,
+                  headingDeg,
+                  RIGHT_HAND_LANE_OFFSET_M,
+                );
+                lon = shifted[0];
+                lat = shifted[1];
+              }
+              motionCache.set(id, {
+                lastS: routeS,
+                smoothHeadingDeg: headingDeg,
+                holdBackM: prevMem?.holdBackM ?? 0,
+                lastSimTime: t,
+              });
+            } else {
+              const shifted = applyRightHandLaneOffset(
+                lon,
+                lat,
+                headingDeg,
+                RIGHT_HAND_LANE_OFFSET_M,
+              );
+              lon = shifted[0];
+              lat = shifted[1];
+            }
+
+            const age = t - rawPose.second;
+            const currentMs = Number.isFinite(runStartMs)
+              ? runStartMs + t * 1000
+              : Date.parse(rawPose.timestamp);
+            const activeLocalDev =
+              isSel &&
+              st.reportDetected.some(
+                (d) =>
+                  d.kind === "deviation" &&
+                  Date.parse(d.from) <= currentMs &&
+                  currentMs <= Date.parse(d.to),
+              );
+
+            let tone: BusHudTone = "on_time";
+            if (activeLocalDev || distToRoute > 60) {
+              tone = "deviation";
+            } else if (age > 42 || rawPose.speed_kmh < 10) {
+              tone = "late";
+            }
+
+            const entry: FrameBusEntry = {
               id,
               routeLabel,
-              lon: pose.longitude,
-              lat: pose.latitude,
-              headingDeg: pose.course,
-              speedKmh: pose.speed_kmh,
+              lon,
+              lat,
+              headingDeg,
+              speedKmh: rawPose.speed_kmh,
               tone,
               selected: isSel,
+              onRoute,
+              routeS,
+              routePath: localRoutePath,
             };
-            buses.push(entry);
-            if (isSel) selectedBusState = entry;
+            frameBuses.push(entry);
+            if (isSel) selectedEntry = entry;
           }
         }
       }
 
-      activeBusesRef.current = buses;
-      layer.setBuses(buses);
+      // Resolve anti-overlap headway spacing before rendering so 12m buses never intersect
+      resolveBusHeadwaySpacing(frameBuses, dt, motionCache);
 
-      // Update 3F Tesla FSD Virtual Drone Chase Camera
-      if (st.following && selectedBusState) {
+      activeBusesRef.current = frameBuses;
+      layer.setBuses(frameBuses);
+
+      // Interactive Dynamic Forward Path Ribbon (45m ahead of selected bus!)
+      if (selectedEntry) {
+        let forwardPath: Coordinate[] = [];
+        if (
+          selectedEntry.onRoute &&
+          selectedEntry.routePath &&
+          selectedEntry.routeS !== null
+        ) {
+          forwardPath = extractForwardPath(
+            selectedEntry.routePath,
+            selectedEntry.routeS + 5.5,
+            45,
+            2.25,
+            RIGHT_HAND_LANE_OFFSET_M,
+          );
+        } else {
+          forwardPath = extractOffRouteForwardPath(
+            selectedEntry.lon,
+            selectedEntry.lat,
+            selectedEntry.headingDeg,
+            45,
+            12,
+          );
+        }
+        layer.setForwardRibbon(forwardPath, selectedEntry.tone);
+      } else {
+        layer.setForwardRibbon([], "on_time");
+      }
+
+      // Update close 3rd-person Tesla Drone Chase Camera (3F)
+      if (st.following && selectedEntry) {
         followCamera(
           map,
           {
-            lon: selectedBusState.lon,
-            lat: selectedBusState.lat,
-            headingDeg: selectedBusState.headingDeg,
-            speedKmh: selectedBusState.speedKmh,
+            lon: selectedEntry.lon,
+            lat: selectedEntry.lat,
+            headingDeg: selectedEntry.headingDeg,
+            speedKmh: selectedEntry.speedKmh,
           },
           droneStateRef.current,
           dt,
         );
       }
 
-      // Drive continuous 60 FPS shader pulses, halos, and live vehicle motion
       map.triggerRepaint();
     };
 
@@ -1055,7 +1304,7 @@ export default function MapScene({
         data-engine="maplibre-three"
         aria-label="Интерактивная 3D-карта Сургута"
       />
-      {ready && (
+      {ready && showDevTools && (
         <div className="basemap-status" role="status">
           OpenFreeMap · Three.js WebGL2
         </div>

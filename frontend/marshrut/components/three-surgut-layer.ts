@@ -8,11 +8,25 @@ import * as THREE from "three";
 import { GLTFLoader } from "three/examples/jsm/loaders/GLTFLoader.js";
 import type { AtmospherePreset, SimCartography } from "@/lib/sim-types";
 import type { Coordinate } from "@/lib/telemetry";
+import {
+  DEFAULT_BUS_MODELS,
+  createDetailedProceduralBus,
+  normalizeBusModelRoot,
+  type BusModelPreset,
+} from "@/lib/bus-models";
 import { BusHudAtlas, type BusHudItem, type BusHudTone } from "./hud-atlas";
+import { buildRealisticBuildings } from "./building-geometry";
+import {
+  buildRoadInfrastructure,
+  smoothPolyline,
+} from "./road-infrastructure";
+import { buildCityGreenery } from "./city-greenery";
 
 export const SURGUT_ORIGIN: Coordinate = [73.4398, 61.2523];
 const SHELTER_COORD: Coordinate = [73.439824, 61.248417];
 const MAX_BUSES = 256;
+const MAX_FORWARD_RIBBON_PTS = 96;
+const DEFAULT_PROCEDURAL_MODEL_ID = "procedural-liaz";
 
 export type RenderBusState = {
   id: string;
@@ -33,6 +47,12 @@ export type CorridorPayload = {
   qaTruth: Coordinate[][];
 };
 
+export type BusModelConfig = {
+  defaultModelId: string;
+  overrides: Record<string, string>;
+  customModels: BusModelPreset[];
+};
+
 type AtmosphereLighting = {
   sunColor: number;
   sunIntensity: number;
@@ -41,63 +61,65 @@ type AtmosphereLighting = {
   hemiGround: number;
   hemiIntensity: number;
   shadowOpacity: number;
-  buildingBaseColor: number;
-  buildingRoughness: number;
-  windowGlow: number;
   headlampEmissive: number;
   tailLampEmissive: number;
-  ribbonBoost: number;
+  displayEmissive: number;
+  exposure: number;
 };
 
 const LIGHTING: Record<AtmospherePreset, AtmosphereLighting> = {
   day: {
-    sunColor: 0xfff5e4,
+    sunColor: 0xfff6e8,
     sunIntensity: 2.35,
-    sunDir: new THREE.Vector3(0.45, 0.72, 0.52).normalize(),
-    hemiSky: 0xcbe4ff,
-    hemiGround: 0x8b9484,
-    hemiIntensity: 1.05,
-    shadowOpacity: 0.24,
-    buildingBaseColor: 0xe6eae3,
-    buildingRoughness: 0.86,
-    windowGlow: 0.0,
-    headlampEmissive: 0.35,
-    tailLampEmissive: 0.45,
-    ribbonBoost: 0.72,
+    sunDir: new THREE.Vector3(0.46, 0.76, 0.45).normalize(),
+    hemiSky: 0xd8ecff,
+    hemiGround: 0x8f9988,
+    hemiIntensity: 1.08,
+    shadowOpacity: 0.25,
+    headlampEmissive: 0.18,
+    tailLampEmissive: 0.35,
+    displayEmissive: 0.45,
+    exposure: 1.04,
   },
   dusk: {
-    sunColor: 0xff9a52,
-    sunIntensity: 2.2,
-    sunDir: new THREE.Vector3(-0.72, 0.34, 0.6).normalize(),
-    hemiSky: 0x5677b8,
-    hemiGround: 0x1b2234,
+    sunColor: 0xffa45e,
+    sunIntensity: 1.9,
+    sunDir: new THREE.Vector3(-0.68, 0.38, 0.58).normalize(),
+    hemiSky: 0x627fb5,
+    hemiGround: 0x262c38,
     hemiIntensity: 0.85,
-    shadowOpacity: 0.42,
-    buildingBaseColor: 0x2b3952,
-    buildingRoughness: 0.78,
-    windowGlow: 0.88,
-    headlampEmissive: 2.2,
-    tailLampEmissive: 2.4,
-    ribbonBoost: 1.08,
+    shadowOpacity: 0.34,
+    headlampEmissive: 1.35,
+    tailLampEmissive: 1.5,
+    displayEmissive: 1.0,
+    exposure: 1.02,
   },
   night: {
-    sunColor: 0x76aaf5,
-    sunIntensity: 1.15,
-    sunDir: new THREE.Vector3(-0.55, 0.56, 0.62).normalize(),
-    hemiSky: 0x263f70,
-    hemiGround: 0x0b101d,
-    hemiIntensity: 0.62,
-    shadowOpacity: 0.46,
-    buildingBaseColor: 0x1a263c,
-    buildingRoughness: 0.76,
-    windowGlow: 1.25,
-    headlampEmissive: 3.1,
-    tailLampEmissive: 3.0,
-    ribbonBoost: 1.22,
+    sunColor: 0x8ab4e6,
+    sunIntensity: 1.08,
+    sunDir: new THREE.Vector3(-0.52, 0.58, 0.6).normalize(),
+    hemiSky: 0x2d446e,
+    hemiGround: 0x151a24,
+    hemiIntensity: 0.66,
+    shadowOpacity: 0.38,
+    headlampEmissive: 1.9,
+    tailLampEmissive: 1.85,
+    displayEmissive: 1.2,
+    exposure: 1.0,
   },
 };
 
-const HALO_VERTEX = /* glsl */ `
+function statusHexForTone(tone: BusHudTone): number {
+  if (tone === "deviation") return 0xdc2626;
+  if (tone === "late" || tone === "jam" || tone === "gap") return 0xea580c;
+  return 0x2563eb;
+}
+
+// ============================================================================
+// Clean Matte Shaders (ZERO arcade/sci-fi neon glow, NormalBlending only)
+// ============================================================================
+
+const SIMPLE_UV_VERTEX = /* glsl */ `
   varying vec2 vUv;
   void main() {
     vUv = uv;
@@ -105,95 +127,98 @@ const HALO_VERTEX = /* glsl */ `
   }
 `;
 
-const SELECTED_HALO_FRAGMENT = /* glsl */ `
-  uniform float uTime;
+/**
+ * Subtle grounded selection ring beneath the selected bus.
+ * Crisp thin solid rounded capsule outline matching bus status color — zero pulsing radar halo.
+ */
+const SELECTION_RING_FRAGMENT = /* glsl */ `
   uniform vec3 uColor;
   varying vec2 vUv;
 
+  float sdRoundedBox(vec2 p, vec2 b, float r) {
+    vec2 q = abs(p) - b + r;
+    return min(max(q.x, q.y), 0.0) + length(max(q, 0.0)) - r;
+  }
+
   void main() {
-    vec2 p = vUv * 2.0 - 1.0;
-    float r = length(p);
-    if (r > 1.0) discard;
+    // Aspect matches 15.2m x 5.8m plane around a 12m x 2.55m bus
+    vec2 p = (vUv - 0.5) * vec2(15.2, 5.8);
+    float d = sdRoundedBox(p, vec2(6.9, 2.25), 1.65);
 
-    // Crisp inner FSD ring + pulsing outer radar wave
-    float innerRing = exp(-pow((r - 0.56) * 18.0, 2.0));
-    float waveR = fract(uTime * 0.55);
-    float pulseRing = exp(-pow((r - (0.52 + waveR * 0.46)) * 16.0, 2.0)) * (1.0 - waveR);
-    float coreGlow = smoothstep(0.68, 0.0, r) * 0.24;
+    // Subtle soft ground shadow/tint inside ring + crisp 0.26m border stroke
+    float fill = smoothstep(0.05, -0.35, d) * 0.14;
+    float stroke = 1.0 - smoothstep(0.11, 0.24, abs(d));
+    float alpha = clamp(fill + stroke * 0.86, 0.0, 0.9);
+    if (alpha < 0.01) discard;
 
-    // Forward heading chevron along +X (bus nose direction)
-    float forwardCone = smoothstep(0.35, 0.92, p.x / max(r, 0.001)) * exp(-pow((r - 0.76) * 14.0, 2.0));
-
-    float alpha = clamp(innerRing * 0.88 + pulseRing * 0.65 + coreGlow + forwardCone * 0.75, 0.0, 0.95);
-    gl_FragColor = vec4(uColor * (1.0 + innerRing * 0.4), alpha);
+    gl_FragColor = vec4(uColor, alpha);
   }
 `;
 
-const STATUS_RING_VERTEX = /* glsl */ `
-  attribute vec3 aRingColor;
-  attribute float aRingActive;
-  varying vec2 vUv;
-  varying vec3 vColor;
-  varying float vActive;
-
-  void main() {
-    vUv = uv;
-    vColor = aRingColor;
-    vActive = aRingActive;
-    gl_Position = projectionMatrix * modelViewMatrix * instanceMatrix * vec4(position, 1.0);
-  }
-`;
-
-const STATUS_RING_FRAGMENT = /* glsl */ `
-  uniform float uTime;
-  varying vec2 vUv;
-  varying vec3 vColor;
-  varying float vActive;
-
-  void main() {
-    if (vActive < 0.5) discard;
-    vec2 p = vUv * 2.0 - 1.0;
-    float r = length(p);
-    if (r > 1.0) discard;
-
-    float pulse = 0.68 + 0.32 * sin(uTime * 4.5);
-    float ring = exp(-pow((r - 0.62) * 14.0, 2.0));
-    float glow = smoothstep(0.76, 0.15, r) * 0.28;
-    float alpha = clamp((ring * 0.88 + glow) * pulse, 0.0, 0.92);
-    gl_FragColor = vec4(vColor * 1.15, alpha);
-  }
-`;
-
-const RIBBON_VERTEX = /* glsl */ `
-  varying vec2 vUv;
-  void main() {
-    vUv = uv;
-    gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
-  }
-`;
-
-const RIBBON_FRAGMENT = /* glsl */ `
-  uniform float uTime;
+/**
+ * Clean matte route corridor ribbon (planned route, deviation track, jam, QA truth).
+ * Smooth anti-aliased edges, optional crisp dashes, zero additive neon glow.
+ */
+const CORRIDOR_FRAGMENT = /* glsl */ `
   uniform vec3 uColor;
   uniform float uOpacity;
-  uniform float uSpeed;
-  uniform float uSpacing;
   uniform float uDashed;
   varying vec2 vUv;
 
   void main() {
     float across = abs(vUv.y - 0.5) * 2.0;
-    float core = smoothstep(1.0, 0.15, across);
-    float edgeGlow = exp(-across * across * 3.8);
+    float edgeMask = 1.0 - smoothstep(0.84, 1.0, across);
 
-    float phase = fract((vUv.x - uTime * uSpeed) / uSpacing);
-    float pulse = smoothstep(0.0, 0.25, phase) * smoothstep(0.85, 0.35, phase);
+    float dashMask = 1.0;
+    if (uDashed > 0.5) {
+      float f = fract(vUv.x / 14.0);
+      dashMask = smoothstep(0.04, 0.12, f) * (1.0 - smoothstep(0.58, 0.66, f));
+    }
 
-    float dashMask = mix(1.0, step(0.32, fract(vUv.x / 18.0)), uDashed);
-    float alpha = (core * 0.42 + edgeGlow * 0.25 + pulse * core * 0.52) * uOpacity * dashMask;
-    vec3 col = uColor * (0.95 + pulse * 0.65);
+    float alpha = edgeMask * dashMask * uOpacity;
     if (alpha < 0.01) discard;
-    gl_FragColor = vec4(col, clamp(alpha, 0.0, 0.94));
+
+    gl_FragColor = vec4(uColor, alpha);
+  }
+`;
+
+/**
+ * Interactive Tesla-style Dynamic Forward Path Ribbon (45m lead-ahead lane carpet).
+ * Soft translucent status-colored carpet with clean painted directional chevrons
+ * gently advancing ahead of the selected bus — matte & crisp, zero neon bloom.
+ */
+const FORWARD_RIBBON_FRAGMENT = /* glsl */ `
+  uniform float uTime;
+  uniform vec3 uColor;
+  uniform float uTotalLength;
+  varying vec2 vUv;
+
+  void main() {
+    float s = vUv.x;
+    float across = abs(vUv.y - 0.5) * 2.0;
+
+    // Crisp anti-aliased carpet body + subtle clean side rails
+    float bodyEdge = 1.0 - smoothstep(0.88, 1.0, across);
+    float sideRail = smoothstep(0.76, 0.85, across) * (1.0 - smoothstep(0.92, 0.99, across));
+
+    // Smooth entry near bus front bumper and soft taper fade-out toward the 45m tip
+    float fadeIn = smoothstep(0.0, 2.2, s);
+    float fadeOut = 1.0 - smoothstep(max(4.0, uTotalLength - 11.0), max(5.0, uTotalLength), s);
+    float longitudinal = fadeIn * fadeOut;
+
+    // Clean painted forward directional chevrons advancing gently along the path
+    float spacing = 7.2;
+    float chevronShift = across * 1.45;
+    float phase = fract((s - uTime * 5.8 + chevronShift) / spacing);
+    float band = smoothstep(0.08, 0.15, phase) * (1.0 - smoothstep(0.24, 0.31, phase));
+    float chevronWidth = 1.0 - smoothstep(0.64, 0.76, across);
+    float chevron = band * chevronWidth;
+
+    vec3 carpetCol = mix(uColor, vec3(1.0), chevron * 0.62 + sideRail * 0.25);
+    float alpha = (bodyEdge * 0.34 + sideRail * 0.30 + chevron * 0.42) * longitudinal;
+    if (alpha < 0.01) discard;
+
+    gl_FragColor = vec4(carpetCol, clamp(alpha, 0.0, 0.84));
   }
 `;
 
@@ -210,8 +235,6 @@ export class SurgutProjection {
     this.originMc = MercatorCoordinate.fromLngLat(origin, 0);
     this.meterScale = this.originMc.meterInMercatorCoordinateUnits();
 
-    // translate(ox, oy, oz) * scale(s, -s, s) * rotateX(+PI/2)
-    // Maps right-handed Three.js (X=East, Y=Up, Z=South) -> MapLibre Mercator (ox+sX, oy+sZ, oz+sY)
     const translate = new THREE.Matrix4().makeTranslation(
       this.originMc.x,
       this.originMc.y,
@@ -235,143 +258,9 @@ export class SurgutProjection {
   }
 }
 
-function hashSeed(x: number, z: number): number {
-  const s = Math.sin(x * 12.9898 + z * 78.233) * 43758.5453;
-  return s - Math.floor(s);
-}
-
 /**
- * Builds one merged, shadow-casting BufferGeometry for all 861 Surgut buildings
- * with outward normals, concave roof triangulation, wall metric UVs, and per-building seeds.
- */
-function buildSurgutBuildingsGeometry(
-  cartography: SimCartography,
-  proj: SurgutProjection,
-): THREE.BufferGeometry | null {
-  const positions: number[] = [];
-  const normals: number[] = [];
-  const uvs: number[] = [];
-  const colors: number[] = [];
-
-  for (const b of cartography.buildings) {
-    const rawRing = b.outline;
-    if (!rawRing || rawRing.length < 3) continue;
-
-    // Strip duplicate closing vertex if present
-    const last = rawRing[rawRing.length - 1];
-    const ringLen =
-      rawRing.length > 3 &&
-      rawRing[0][0] === last[0] &&
-      rawRing[0][1] === last[1]
-        ? rawRing.length - 1
-        : rawRing.length;
-    if (ringLen < 3) continue;
-
-    const pts: { x: number; z: number }[] = new Array(ringLen);
-    let cx = 0;
-    let cz = 0;
-    for (let i = 0; i < ringLen; i++) {
-      const p = proj.lngLatToLocal(rawRing[i][0], rawRing[i][1]);
-      pts[i] = p;
-      cx += p.x;
-      cz += p.z;
-    }
-    cx /= ringLen;
-    cz /= ringLen;
-
-    // Signed area in (x, z): positive means CW when viewed from +Y (sky)
-    let area2 = 0;
-    for (let i = 0; i < ringLen; i++) {
-      const a = pts[i];
-      const next = pts[(i + 1) % ringLen];
-      area2 += a.x * next.z - next.x * a.z;
-    }
-    if (Math.abs(area2) < 1.0) continue;
-
-    // Normalize to CW-from-above so outward normals and winding are uniform
-    if (area2 < 0) pts.reverse();
-
-    const h = Math.max(3.5, Math.min(85, b.height_m || 12));
-    const seed = hashSeed(cx, cz);
-    // Encode subtle architectural shade variation in R/G and per-building window seed in B
-    const shade = 0.88 + seed * 0.22;
-
-    // 1. Extrude vertical facade walls
-    let distAlong = 0;
-    for (let i = 0; i < ringLen; i++) {
-      const a = pts[i];
-      const c = pts[(i + 1) % ringLen];
-      const dx = c.x - a.x;
-      const dz = c.z - a.z;
-      const edgeLen = Math.hypot(dx, dz);
-      if (edgeLen < 0.05) continue;
-
-      // Outward normal for CW-from-above loop
-      const nx = dz / edgeLen;
-      const nz = -dx / edgeLen;
-
-      const u0 = distAlong;
-      const u1 = distAlong + edgeLen;
-      distAlong = u1;
-
-      // Triangle 1: (a,0) -> (a,h) -> (c,h)
-      positions.push(a.x, 0, a.z, a.x, h, a.z, c.x, h, c.z);
-      normals.push(nx, 0, nz, nx, 0, nz, nx, 0, nz);
-      uvs.push(u0, 0, u0, h, u1, h);
-      colors.push(shade, shade, seed, shade, shade, seed, shade, shade, seed);
-
-      // Triangle 2: (a,0) -> (c,h) -> (c,0)
-      positions.push(a.x, 0, a.z, c.x, h, c.z, c.x, 0, c.z);
-      normals.push(nx, 0, nz, nx, 0, nz, nx, 0, nz);
-      uvs.push(u0, 0, u1, h, u1, 0);
-      colors.push(shade, shade, seed, shade, shade, seed, shade, shade, seed);
-    }
-
-    // 2. Triangulate roof in standard right-handed 2D (x, -z)
-    const contour2d = pts.map((p) => new THREE.Vector2(p.x, -p.z));
-    // Reverse because pts is CW-from-above (CW in x,-z); triangulateShape expects CCW
-    contour2d.reverse();
-    const faces = THREE.ShapeUtils.triangulateShape(contour2d, []);
-    const roofShade = Math.min(1.08, shade * 1.05);
-    for (const [i0, i1, i2] of faces) {
-      const p0 = contour2d[i0];
-      const p1 = contour2d[i1];
-      const p2 = contour2d[i2];
-      positions.push(p0.x, h, -p0.y, p1.x, h, -p1.y, p2.x, h, -p2.y);
-      normals.push(0, 1, 0, 0, 1, 0, 0, 1, 0);
-      // Negative UV signals roof fragment (no windows)
-      uvs.push(-1, -1, -1, -1, -1, -1);
-      colors.push(
-        roofShade,
-        roofShade,
-        seed,
-        roofShade,
-        roofShade,
-        seed,
-        roofShade,
-        roofShade,
-        seed,
-      );
-    }
-  }
-
-  if (positions.length === 0) return null;
-
-  const geom = new THREE.BufferGeometry();
-  geom.setAttribute(
-    "position",
-    new THREE.Float32BufferAttribute(positions, 3),
-  );
-  geom.setAttribute("normal", new THREE.Float32BufferAttribute(normals, 3));
-  geom.setAttribute("uv", new THREE.Float32BufferAttribute(uvs, 2));
-  geom.setAttribute("color", new THREE.Float32BufferAttribute(colors, 3));
-  geom.computeBoundingSphere();
-  return geom;
-}
-
-/**
- * Builds a flat elevated ribbon mesh along one or more polylines with arc-length UV.x
- * for animated directional pulses in 3D.
+ * Builds a clean, flat ground-hugging ribbon mesh along one or more polylines
+ * with arc-length UV.x (in meters) and cross-section UV.y in [0..1].
  */
 function buildRibbonGeometry(
   polylines: Coordinate[][],
@@ -417,7 +306,6 @@ function buildRibbonGeometry(
       tx /= tl;
       tz /= tl;
 
-      // Perpendicular in horizontal (x, z) plane
       const px = -tz * halfWidth;
       const pz = tx * halfWidth;
 
@@ -460,6 +348,88 @@ type InstancedBusPart = {
   role: "headlamp" | "taillamp" | "display" | "other";
 };
 
+type LoadedBusModel = {
+  id: string;
+  url: string;
+  group: THREE.Group;
+  parts: InstancedBusPart[];
+  status: "loading" | "ready" | "error";
+};
+
+type WorldHandle = {
+  group: THREE.Group;
+  setAtmosphere(preset: AtmospherePreset): void;
+  dispose(): void;
+};
+
+function extractInstancedPartsFromRoot(
+  root: THREE.Object3D,
+  atmosphere: AtmospherePreset,
+): InstancedBusPart[] {
+  const cfg = LIGHTING[atmosphere];
+  const parts: InstancedBusPart[] = [];
+  root.updateMatrixWorld(true);
+
+  root.traverse((obj) => {
+    if (!(obj instanceof THREE.Mesh)) return;
+    const rawGeom = obj.geometry;
+    if (!rawGeom) return;
+
+    const geom = rawGeom.clone();
+    geom.applyMatrix4(obj.matrixWorld);
+
+    const srcMat = Array.isArray(obj.material)
+      ? obj.material[0]
+      : obj.material;
+    const name = (srcMat?.name || obj.name || "").toLowerCase();
+
+    let mat: THREE.MeshStandardMaterial;
+    if (srcMat instanceof THREE.MeshStandardMaterial) {
+      mat = srcMat.clone();
+    } else if (srcMat && "color" in srcMat && srcMat.color instanceof THREE.Color) {
+      mat = new THREE.MeshStandardMaterial({
+        color: srcMat.color.clone(),
+        roughness: 0.48,
+        metalness: 0.1,
+      });
+    } else {
+      mat = new THREE.MeshStandardMaterial({
+        color: 0xe8ece8,
+        roughness: 0.5,
+      });
+    }
+
+    let role: InstancedBusPart["role"] = "other";
+    if (name.includes("headlamp") || name.includes("headlight")) {
+      role = "headlamp";
+      mat.emissive = new THREE.Color(0xfff1c9);
+      mat.emissiveIntensity = cfg.headlampEmissive;
+    } else if (name.includes("tail") || name.includes("brake")) {
+      role = "taillamp";
+      mat.emissive = new THREE.Color(0xe62938);
+      mat.emissiveIntensity = cfg.tailLampEmissive;
+    } else if (name.includes("destination") || name.includes("display") || name.includes("led")) {
+      role = "display";
+      mat.emissive = new THREE.Color(0xf5a623);
+      mat.emissiveIntensity = cfg.displayEmissive;
+    } else if (name.includes("glazing") || name.includes("windscreen") || name.includes("glass")) {
+      mat.roughness = Math.min(mat.roughness, 0.16);
+      mat.metalness = Math.max(mat.metalness, 0.32);
+    }
+
+    const im = new THREE.InstancedMesh(geom, mat, MAX_BUSES);
+    im.count = 0;
+    im.visible = false;
+    im.castShadow = true;
+    im.receiveShadow = true;
+    im.frustumCulled = false;
+    im.renderOrder = 10;
+    parts.push({ mesh: im, material: mat, role });
+  });
+
+  return parts;
+}
+
 export class ThreeSurgutLayer implements CustomLayerInterface {
   readonly id = "surgut-three-3d";
   readonly type = "custom" as const;
@@ -467,44 +437,67 @@ export class ThreeSurgutLayer implements CustomLayerInterface {
 
   readonly projection = new SurgutProjection(SURGUT_ORIGIN);
 
+  private readonly toEnu = (lon: number, lat: number): [number, number] => {
+    const p = this.projection.lngLatToLocal(lon, lat);
+    return [p.x, p.z];
+  };
+
   private map: MapLibreMap | null = null;
   private renderer: THREE.WebGLRenderer | null = null;
   private readonly scene = new THREE.Scene();
   private readonly camera = new THREE.Camera();
+  private readonly gltfLoader = new GLTFLoader();
 
   private readonly sunLight: THREE.DirectionalLight;
   private readonly hemiLight: THREE.HemisphereLight;
   private readonly shadowPlane: THREE.Mesh;
   private readonly shadowMat: THREE.ShadowMaterial;
 
-  private buildingsMesh: THREE.Mesh | null = null;
-  private buildingsMat: THREE.MeshStandardMaterial | null = null;
-  private buildingsShaderUniforms = {
-    uWindowGlow: { value: LIGHTING.dusk.windowGlow },
-  };
-  private pendingCartography: SimCartography | null = null;
-
-  private readonly busGroup = new THREE.Group();
-  private busParts: InstancedBusPart[] = [];
-  private usingGlbFleet = false;
-
-  private readonly selectedHaloMesh: THREE.Mesh;
-  private readonly selectedHaloMat: THREE.ShaderMaterial;
-
-  private readonly statusRingMesh: THREE.InstancedMesh;
-  private readonly statusRingMat: THREE.ShaderMaterial;
-  private readonly statusRingColors = new Float32Array(MAX_BUSES * 3);
-  private readonly statusRingActive = new Float32Array(MAX_BUSES);
-  private readonly statusRingColorAttr: THREE.InstancedBufferAttribute;
-  private readonly statusRingActiveAttr: THREE.InstancedBufferAttribute;
-
+  // Integrated realistic Surgut 3D world modules
+  private buildingsHandle: WorldHandle | null = null;
+  private roadsHandle: WorldHandle | null = null;
+  private greeneryHandle: WorldHandle | null = null;
   private shelterGroup: THREE.Object3D | null = null;
+
+  private pendingCartography: SimCartography | null = null;
+  private worldRouteLines: Coordinate[][] = [];
+  private worldStops: Coordinate[] = [];
+
+  // Multi-model swappable instanced bus fleet
+  private readonly busGroup = new THREE.Group();
+  private readonly modelRegistry = new Map<string, LoadedBusModel>();
+  private readonly modelCounts = new Map<string, number>();
+  private defaultBusModelId = DEFAULT_PROCEDURAL_MODEL_ID;
+  private busModelOverrides: Record<string, string> = {};
+  private knownPresets = new Map<string, BusModelPreset>();
+
+  // Subtle grounded selection ring (zero neon halo)
+  private readonly selectionRingMesh: THREE.Mesh;
+  private readonly selectionRingMat: THREE.ShaderMaterial;
+
+  // Clean matte route corridors
   private readonly corridorGroup = new THREE.Group();
   private corridorMaterials: THREE.ShaderMaterial[] = [];
 
+  // Interactive Dynamic Forward Path Ribbon (45m Tesla-style lead-ahead carpet)
+  private readonly forwardRibbonMesh: THREE.Mesh;
+  private readonly forwardRibbonMat: THREE.ShaderMaterial;
+  private readonly forwardRibbonPositions = new Float32Array(
+    MAX_FORWARD_RIBBON_PTS * 2 * 3,
+  );
+  private readonly forwardRibbonUvs = new Float32Array(
+    MAX_FORWARD_RIBBON_PTS * 2 * 2,
+  );
+  private readonly forwardRibbonIndices = new Uint16Array(
+    (MAX_FORWARD_RIBBON_PTS - 1) * 6,
+  );
+  private readonly forwardRibbonPosAttr: THREE.BufferAttribute;
+  private readonly forwardRibbonUvAttr: THREE.BufferAttribute;
+  private readonly forwardRibbonPtsScratch: Array<{ x: number; z: number }> = [];
+
   private readonly hudAtlas = new BusHudAtlas();
 
-  private atmosphere: AtmospherePreset = "dusk";
+  private atmosphere: AtmospherePreset = "day";
   private mode3d = true;
   private buses: RenderBusState[] = [];
   private disposed = false;
@@ -527,6 +520,10 @@ export class ThreeSurgutLayer implements CustomLayerInterface {
   constructor() {
     this.camera.matrixAutoUpdate = false;
 
+    for (const preset of DEFAULT_BUS_MODELS) {
+      this.knownPresets.set(preset.id, preset);
+    }
+
     const cfg = LIGHTING[this.atmosphere];
 
     this.hemiLight = new THREE.HemisphereLight(
@@ -539,11 +536,11 @@ export class ThreeSurgutLayer implements CustomLayerInterface {
     this.sunLight = new THREE.DirectionalLight(cfg.sunColor, cfg.sunIntensity);
     this.sunLight.castShadow = true;
     this.sunLight.shadow.mapSize.set(2048, 2048);
-    this.sunLight.shadow.bias = -0.00045;
-    this.sunLight.shadow.normalBias = 0.08;
-    const frustum = 360;
+    this.sunLight.shadow.bias = -0.00042;
+    this.sunLight.shadow.normalBias = 0.06;
+    const frustum = 340;
     this.sunLight.shadow.camera.near = 20;
-    this.sunLight.shadow.camera.far = 1500;
+    this.sunLight.shadow.camera.far = 1400;
     this.sunLight.shadow.camera.left = -frustum;
     this.sunLight.shadow.camera.right = frustum;
     this.sunLight.shadow.camera.top = frustum;
@@ -552,85 +549,100 @@ export class ThreeSurgutLayer implements CustomLayerInterface {
     this.scene.add(this.sunLight);
     this.scene.add(this.sunLight.target);
 
-    // Transparent shadow-catching ground plane right above the MapLibre road surface
+    // Transparent shadow-catching ground plane right above MapLibre basemap
     this.shadowMat = new THREE.ShadowMaterial({
-      color: 0x050a14,
+      color: 0x0b1220,
       opacity: cfg.shadowOpacity,
       depthWrite: false,
     });
     const groundGeom = new THREE.PlaneGeometry(2600, 2600);
     groundGeom.rotateX(-Math.PI / 2);
     this.shadowPlane = new THREE.Mesh(groundGeom, this.shadowMat);
-    this.shadowPlane.position.y = 0.03;
+    this.shadowPlane.position.y = 0.025;
     this.shadowPlane.receiveShadow = true;
     this.shadowPlane.frustumCulled = false;
     this.shadowPlane.renderOrder = 1;
     this.scene.add(this.shadowPlane);
 
-    // Corridors group
+    // Clean matte route corridors
     this.scene.add(this.corridorGroup);
 
-    // Selected bus animated FSD halo ring
-    const haloGeom = new THREE.PlaneGeometry(17.5, 17.5);
-    haloGeom.rotateX(-Math.PI / 2);
-    this.selectedHaloMat = new THREE.ShaderMaterial({
-      vertexShader: HALO_VERTEX,
-      fragmentShader: SELECTED_HALO_FRAGMENT,
-      uniforms: {
-        uTime: { value: 0 },
-        uColor: { value: new THREE.Color(0x38bdf8) },
-      },
-      transparent: true,
-      depthWrite: false,
-      blending: THREE.AdditiveBlending,
-    });
-    this.selectedHaloMesh = new THREE.Mesh(haloGeom, this.selectedHaloMat);
-    this.selectedHaloMesh.visible = false;
-    this.selectedHaloMesh.renderOrder = 8;
-    this.selectedHaloMesh.frustumCulled = false;
-    this.scene.add(this.selectedHaloMesh);
-
-    // Instanced status rings for deviations / jams / GPS gaps
-    const ringGeom = new THREE.PlaneGeometry(15.5, 15.5);
-    ringGeom.rotateX(-Math.PI / 2);
-    this.statusRingColorAttr = new THREE.InstancedBufferAttribute(
-      this.statusRingColors,
+    // Pre-allocated dynamic Tesla-style 45m forward path ribbon
+    for (let i = 0; i < MAX_FORWARD_RIBBON_PTS - 1; i++) {
+      const a = i * 2;
+      const b = a + 1;
+      const c = a + 2;
+      const d = a + 3;
+      const o = i * 6;
+      this.forwardRibbonIndices[o] = a;
+      this.forwardRibbonIndices[o + 1] = c;
+      this.forwardRibbonIndices[o + 2] = b;
+      this.forwardRibbonIndices[o + 3] = b;
+      this.forwardRibbonIndices[o + 4] = c;
+      this.forwardRibbonIndices[o + 5] = d;
+    }
+    const forwardGeom = new THREE.BufferGeometry();
+    this.forwardRibbonPosAttr = new THREE.BufferAttribute(
+      this.forwardRibbonPositions,
       3,
     );
-    this.statusRingActiveAttr = new THREE.InstancedBufferAttribute(
-      this.statusRingActive,
-      1,
+    this.forwardRibbonUvAttr = new THREE.BufferAttribute(
+      this.forwardRibbonUvs,
+      2,
     );
-    this.statusRingColorAttr.setUsage(THREE.DynamicDrawUsage);
-    this.statusRingActiveAttr.setUsage(THREE.DynamicDrawUsage);
-    ringGeom.setAttribute("aRingColor", this.statusRingColorAttr);
-    ringGeom.setAttribute("aRingActive", this.statusRingActiveAttr);
+    this.forwardRibbonPosAttr.setUsage(THREE.DynamicDrawUsage);
+    this.forwardRibbonUvAttr.setUsage(THREE.DynamicDrawUsage);
+    forwardGeom.setAttribute("position", this.forwardRibbonPosAttr);
+    forwardGeom.setAttribute("uv", this.forwardRibbonUvAttr);
+    forwardGeom.setIndex(
+      new THREE.BufferAttribute(this.forwardRibbonIndices, 1),
+    );
+    forwardGeom.setDrawRange(0, 0);
 
-    this.statusRingMat = new THREE.ShaderMaterial({
-      vertexShader: STATUS_RING_VERTEX,
-      fragmentShader: STATUS_RING_FRAGMENT,
+    this.forwardRibbonMat = new THREE.ShaderMaterial({
+      vertexShader: SIMPLE_UV_VERTEX,
+      fragmentShader: FORWARD_RIBBON_FRAGMENT,
       uniforms: {
         uTime: { value: 0 },
+        uColor: { value: new THREE.Color(0x2563eb) },
+        uTotalLength: { value: 45.0 },
       },
       transparent: true,
       depthWrite: false,
-      blending: THREE.AdditiveBlending,
+      side: THREE.DoubleSide,
+      blending: THREE.NormalBlending,
     });
-    this.statusRingMesh = new THREE.InstancedMesh(
-      ringGeom,
-      this.statusRingMat,
-      MAX_BUSES,
-    );
-    this.statusRingMesh.count = 0;
-    this.statusRingMesh.frustumCulled = false;
-    this.statusRingMesh.renderOrder = 7;
-    this.scene.add(this.statusRingMesh);
+    this.forwardRibbonMesh = new THREE.Mesh(forwardGeom, this.forwardRibbonMat);
+    this.forwardRibbonMesh.visible = false;
+    this.forwardRibbonMesh.frustumCulled = false;
+    this.forwardRibbonMesh.renderOrder = 8;
+    this.scene.add(this.forwardRibbonMesh);
 
-    // Build instant procedural fallback fleet until GLB finishes loading
-    this.buildFallbackFleet();
+    // Subtle grounded selection ring under selected bus (clean solid stroke, zero pulsing halo)
+    const ringGeom = new THREE.PlaneGeometry(15.2, 5.8);
+    ringGeom.rotateX(-Math.PI / 2);
+    this.selectionRingMat = new THREE.ShaderMaterial({
+      vertexShader: SIMPLE_UV_VERTEX,
+      fragmentShader: SELECTION_RING_FRAGMENT,
+      uniforms: {
+        uColor: { value: new THREE.Color(0x2563eb) },
+      },
+      transparent: true,
+      depthWrite: false,
+      blending: THREE.NormalBlending,
+    });
+    this.selectionRingMesh = new THREE.Mesh(ringGeom, this.selectionRingMat);
+    this.selectionRingMesh.visible = false;
+    this.selectionRingMesh.renderOrder = 9;
+    this.selectionRingMesh.frustumCulled = false;
+    this.scene.add(this.selectionRingMesh);
+
+    // Synchronously build the detailed procedural LiAZ bus model so frame 0 renders immediately
+    this.ensureModelLoaded(DEFAULT_PROCEDURAL_MODEL_ID);
     this.scene.add(this.busGroup);
 
     // Single-draw-call GPU HUD billboards
+    this.hudAtlas.setAtmosphere(this.atmosphere);
     this.scene.add(this.hudAtlas.mesh);
   }
 
@@ -638,6 +650,7 @@ export class ThreeSurgutLayer implements CustomLayerInterface {
     this.map = map;
     this.disposed = false;
 
+    const cfg = LIGHTING[this.atmosphere];
     this.renderer = new THREE.WebGLRenderer({
       canvas: map.getCanvas(),
       context: gl,
@@ -648,29 +661,41 @@ export class ThreeSurgutLayer implements CustomLayerInterface {
     this.renderer.shadowMap.enabled = true;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.08;
+    this.renderer.toneMappingExposure = cfg.exposure;
 
-    this.loadGlbAssets();
+    this.loadShelterAsset();
+    this.ensureRequestedModelsLoaded();
 
     if (this.pendingCartography) {
-      this.rebuildBuildings(this.pendingCartography);
+      this.rebuildWorldAssets();
     }
   }
 
   onRemove() {
     this.disposed = true;
-    this.disposeFleetParts();
-    if (this.buildingsMesh) {
-      this.buildingsMesh.geometry.dispose();
-      this.buildingsMat?.dispose();
-      this.buildingsMesh = null;
-      this.buildingsMat = null;
-    }
+    this.disposeAllBusModels();
+    this.disposeWorldAssets();
     this.clearCorridors();
-    this.selectedHaloMesh.geometry.dispose();
-    this.selectedHaloMat.dispose();
-    this.statusRingMesh.geometry.dispose();
-    this.statusRingMat.dispose();
+
+    if (this.shelterGroup) {
+      this.scene.remove(this.shelterGroup);
+      this.shelterGroup.traverse((obj) => {
+        if (obj instanceof THREE.Mesh) {
+          obj.geometry?.dispose();
+          if (Array.isArray(obj.material)) {
+            obj.material.forEach((m) => m.dispose());
+          } else {
+            obj.material?.dispose();
+          }
+        }
+      });
+      this.shelterGroup = null;
+    }
+
+    this.forwardRibbonMesh.geometry.dispose();
+    this.forwardRibbonMat.dispose();
+    this.selectionRingMesh.geometry.dispose();
+    this.selectionRingMat.dispose();
     this.shadowPlane.geometry.dispose();
     this.shadowMat.dispose();
     this.hudAtlas.dispose();
@@ -689,34 +714,37 @@ export class ThreeSurgutLayer implements CustomLayerInterface {
     this.hemiLight.groundColor.setHex(cfg.hemiGround);
     this.hemiLight.intensity = cfg.hemiIntensity;
     this.shadowMat.opacity = cfg.shadowOpacity;
-
-    this.buildingsShaderUniforms.uWindowGlow.value = cfg.windowGlow;
-    if (this.buildingsMat) {
-      this.buildingsMat.color.setHex(cfg.buildingBaseColor);
-      this.buildingsMat.roughness = cfg.buildingRoughness;
+    if (this.renderer) {
+      this.renderer.toneMappingExposure = cfg.exposure;
     }
 
-    for (const part of this.busParts) {
-      if (part.role === "headlamp") {
-        part.material.emissiveIntensity = cfg.headlampEmissive;
-      } else if (part.role === "taillamp") {
-        part.material.emissiveIntensity = cfg.tailLampEmissive;
-      } else if (part.role === "display") {
-        part.material.emissiveIntensity = preset === "day" ? 0.55 : 1.75;
+    this.buildingsHandle?.setAtmosphere(preset);
+    this.roadsHandle?.setAtmosphere(preset);
+    this.greeneryHandle?.setAtmosphere(preset);
+
+    for (const model of this.modelRegistry.values()) {
+      for (const part of model.parts) {
+        if (part.role === "headlamp") {
+          part.material.emissiveIntensity = cfg.headlampEmissive;
+        } else if (part.role === "taillamp") {
+          part.material.emissiveIntensity = cfg.tailLampEmissive;
+        } else if (part.role === "display") {
+          part.material.emissiveIntensity = cfg.displayEmissive;
+        }
       }
     }
 
-    this.selectedHaloMat.uniforms.uColor.value.setHex(
-      preset === "day" ? 0x2162f3 : 0x38bdf8,
-    );
     this.hudAtlas.setAtmosphere(preset);
     this.map?.triggerRepaint();
   }
 
   setMode3D(mode3d: boolean) {
     this.mode3d = mode3d;
-    if (this.buildingsMesh) {
-      this.buildingsMesh.visible = mode3d;
+    if (this.buildingsHandle) {
+      this.buildingsHandle.group.visible = mode3d;
+    }
+    if (this.greeneryHandle) {
+      this.greeneryHandle.group.visible = mode3d;
     }
     if (this.shelterGroup) {
       this.shelterGroup.visible = mode3d;
@@ -728,7 +756,56 @@ export class ThreeSurgutLayer implements CustomLayerInterface {
   setCartography(cartography: SimCartography | null) {
     this.pendingCartography = cartography;
     if (!this.map) return;
-    this.rebuildBuildings(cartography);
+    this.rebuildWorldAssets();
+  }
+
+  setWorldContext(
+    cartography: SimCartography | null,
+    routeLines: Coordinate[][],
+    stops: Coordinate[],
+  ) {
+    const cartoChanged = cartography !== this.pendingCartography;
+    this.pendingCartography = cartography;
+    this.worldRouteLines = routeLines;
+    this.worldStops = stops;
+    if (!this.map) return;
+
+    if (cartoChanged) {
+      this.rebuildWorldAssets();
+    } else if (this.pendingCartography) {
+      this.rebuildRoadInfrastructureOnly();
+    }
+  }
+
+  /**
+   * Instant hot-swap of global fleet bus model, per-bus model overrides, and custom Blender .glb uploads.
+   */
+  setBusModels(config: BusModelConfig) {
+    this.defaultBusModelId = config.defaultModelId || DEFAULT_PROCEDURAL_MODEL_ID;
+    this.busModelOverrides = { ...config.overrides };
+
+    const activeIds = new Set<string>();
+    this.knownPresets.clear();
+    for (const p of DEFAULT_BUS_MODELS) {
+      this.knownPresets.set(p.id, p);
+      activeIds.add(p.id);
+    }
+    for (const p of config.customModels) {
+      this.knownPresets.set(p.id, p);
+      activeIds.add(p.id);
+    }
+
+    // Dispose removed custom models that are no longer registered
+    for (const [id, loaded] of this.modelRegistry.entries()) {
+      if (!activeIds.has(id) && id !== DEFAULT_PROCEDURAL_MODEL_ID) {
+        this.disposeLoadedModel(loaded);
+        this.modelRegistry.delete(id);
+      }
+    }
+
+    this.ensureRequestedModelsLoaded();
+    this.syncBusInstances();
+    this.map?.triggerRepaint();
   }
 
   setBuses(buses: RenderBusState[]) {
@@ -736,9 +813,93 @@ export class ThreeSurgutLayer implements CustomLayerInterface {
     this.syncBusInstances();
   }
 
+  /**
+   * Updates the 45m Tesla-style forward path lane carpet directly ahead of the selected bus.
+   * Zero per-frame heap allocations via pre-allocated dynamic BufferAttributes.
+   */
+  setForwardRibbon(coords: Coordinate[], tone: BusHudTone) {
+    if (!coords || coords.length < 2) {
+      this.forwardRibbonMesh.visible = false;
+      this.forwardRibbonMesh.geometry.setDrawRange(0, 0);
+      return;
+    }
+
+    const count = Math.min(coords.length, MAX_FORWARD_RIBBON_PTS);
+    const pts = this.forwardRibbonPtsScratch;
+    pts.length = count;
+    for (let i = 0; i < count; i++) {
+      const p = this.projection.lngLatToLocal(coords[i][0], coords[i][1]);
+      pts[i] = p;
+    }
+
+    const halfWidth = 1.72; // ~3.44m crisp lane carpet
+    const y = 0.19;
+    let dist = 0;
+
+    for (let i = 0; i < count; i++) {
+      const p = pts[i];
+      if (i > 0) {
+        dist += Math.hypot(p.x - pts[i - 1].x, p.z - pts[i - 1].z);
+      }
+
+      let tx = 0;
+      let tz = 0;
+      if (i === 0) {
+        tx = pts[1].x - p.x;
+        tz = pts[1].z - p.z;
+      } else if (i === count - 1) {
+        tx = p.x - pts[i - 1].x;
+        tz = p.z - pts[i - 1].z;
+      } else {
+        const dx1 = p.x - pts[i - 1].x;
+        const dz1 = p.z - pts[i - 1].z;
+        const l1 = Math.hypot(dx1, dz1) || 1;
+        const dx2 = pts[i + 1].x - p.x;
+        const dz2 = pts[i + 1].z - p.z;
+        const l2 = Math.hypot(dx2, dz2) || 1;
+        tx = dx1 / l1 + dx2 / l2;
+        tz = dz1 / l1 + dz2 / l2;
+      }
+      const tl = Math.hypot(tx, tz) || 1;
+      tx /= tl;
+      tz /= tl;
+
+      const px = -tz * halfWidth;
+      const pz = tx * halfWidth;
+
+      const posOff = i * 6;
+      this.forwardRibbonPositions[posOff] = p.x - px;
+      this.forwardRibbonPositions[posOff + 1] = y;
+      this.forwardRibbonPositions[posOff + 2] = p.z - pz;
+      this.forwardRibbonPositions[posOff + 3] = p.x + px;
+      this.forwardRibbonPositions[posOff + 4] = y;
+      this.forwardRibbonPositions[posOff + 5] = p.z + pz;
+
+      const uvOff = i * 4;
+      this.forwardRibbonUvs[uvOff] = dist;
+      this.forwardRibbonUvs[uvOff + 1] = 0;
+      this.forwardRibbonUvs[uvOff + 2] = dist;
+      this.forwardRibbonUvs[uvOff + 3] = 1;
+    }
+
+    this.forwardRibbonPosAttr.needsUpdate = true;
+    this.forwardRibbonUvAttr.needsUpdate = true;
+    this.forwardRibbonMesh.geometry.setDrawRange(0, (count - 1) * 6);
+    this.forwardRibbonMat.uniforms.uColor.value.setHex(statusHexForTone(tone));
+    this.forwardRibbonMat.uniforms.uTotalLength.value = Math.max(4.0, dist);
+    this.forwardRibbonMesh.visible = true;
+  }
+
+  /**
+   * Builds clean, smoothly rounded, matte route corridors (NO neon glow / NO additive blending).
+   */
   setCorridors(corridors: CorridorPayload) {
     this.clearCorridors();
-    const boost = LIGHTING[this.atmosphere].ribbonBoost;
+
+    const smoothAll = (lines: Coordinate[][]) =>
+      lines
+        .filter((l) => l.length >= 2)
+        .map((l) => smoothPolyline(l, 2, 0.25));
 
     const specs: Array<{
       lines: Coordinate[][];
@@ -746,65 +907,58 @@ export class ThreeSurgutLayer implements CustomLayerInterface {
       halfWidth: number;
       y: number;
       opacity: number;
-      speed: number;
-      spacing: number;
       dashed: number;
       renderOrder: number;
     }> = [
       {
-        lines: corridors.planned,
-        color: this.atmosphere === "night" ? 0x38bdf8 : 0x2563eb,
-        halfWidth: 3.1,
-        y: 0.16,
-        opacity: 0.58 * boost,
-        speed: 38,
-        spacing: 90,
-        dashed: 0,
-        renderOrder: 2,
-      },
-      {
-        lines: corridors.actual,
-        color: this.atmosphere === "day" ? 0x0d7d8a : 0x22d3ee,
-        halfWidth: 2.0,
-        y: 0.24,
-        opacity: 0.72 * boost,
-        speed: 26,
-        spacing: 65,
+        // Wide, clean, smoothly rounded planned route line (~5.5m wide, matte royal blue)
+        lines: smoothAll(corridors.planned),
+        color: 0x2563eb,
+        halfWidth: 2.75,
+        y: 0.12,
+        opacity: this.atmosphere === "day" ? 0.38 : 0.36,
         dashed: 0,
         renderOrder: 3,
       },
       {
-        lines: corridors.jam,
-        color: 0xfbbf24,
-        halfWidth: 4.0,
-        y: 0.32,
-        opacity: 0.85 * boost,
-        speed: 14,
-        spacing: 45,
+        // Subtle clean actual GPS trace
+        lines: smoothAll(corridors.actual),
+        color: 0x0e7490,
+        halfWidth: 1.4,
+        y: 0.145,
+        opacity: 0.45,
         dashed: 0,
         renderOrder: 4,
       },
       {
-        lines: corridors.deviations,
-        color: 0xff3b4e,
-        halfWidth: 3.4,
-        y: 0.4,
-        opacity: 0.92 * boost,
-        speed: 44,
-        spacing: 52,
+        // Subtle translucent warm amber/orange traffic jam corridor (RED reserved strictly for deviations!)
+        lines: smoothAll(corridors.jam),
+        color: 0xf59e0b,
+        halfWidth: 2.8,
+        y: 0.155,
+        opacity: 0.24,
         dashed: 0,
         renderOrder: 5,
       },
       {
-        lines: corridors.qaTruth,
-        color: 0x34d399,
-        halfWidth: 1.6,
-        y: 0.48,
-        opacity: 0.82 * boost,
-        speed: 20,
-        spacing: 50,
-        dashed: 1,
+        // Bold matte red off-route deviation track (#dc2626, ZERO neon!)
+        lines: smoothAll(corridors.deviations),
+        color: 0xdc2626,
+        halfWidth: 2.6,
+        y: 0.22,
+        opacity: 0.92,
+        dashed: 0,
         renderOrder: 6,
+      },
+      {
+        // Opt-in QA reference track (clean matte dashed green)
+        lines: smoothAll(corridors.qaTruth),
+        color: 0x10b981,
+        halfWidth: 1.35,
+        y: 0.25,
+        opacity: 0.84,
+        dashed: 1,
+        renderOrder: 7,
       },
     ];
 
@@ -818,23 +972,17 @@ export class ThreeSurgutLayer implements CustomLayerInterface {
       );
       if (!geom) continue;
       const mat = new THREE.ShaderMaterial({
-        vertexShader: RIBBON_VERTEX,
-        fragmentShader: RIBBON_FRAGMENT,
+        vertexShader: SIMPLE_UV_VERTEX,
+        fragmentShader: CORRIDOR_FRAGMENT,
         uniforms: {
-          uTime: { value: 0 },
           uColor: { value: new THREE.Color(s.color) },
           uOpacity: { value: s.opacity },
-          uSpeed: { value: s.speed },
-          uSpacing: { value: s.spacing },
           uDashed: { value: s.dashed },
         },
         transparent: true,
         depthWrite: false,
         side: THREE.DoubleSide,
-        blending:
-          this.atmosphere === "day"
-            ? THREE.NormalBlending
-            : THREE.AdditiveBlending,
+        blending: THREE.NormalBlending,
       });
       const mesh = new THREE.Mesh(geom, mat);
       mesh.renderOrder = s.renderOrder;
@@ -856,270 +1004,186 @@ export class ThreeSurgutLayer implements CustomLayerInterface {
     this.corridorMaterials = [];
   }
 
-  private rebuildBuildings(cartography: SimCartography | null) {
-    if (this.buildingsMesh) {
-      this.scene.remove(this.buildingsMesh);
-      this.buildingsMesh.geometry.dispose();
-      this.buildingsMat?.dispose();
-      this.buildingsMesh = null;
-      this.buildingsMat = null;
+  private disposeWorldAssets() {
+    if (this.buildingsHandle) {
+      this.scene.remove(this.buildingsHandle.group);
+      this.buildingsHandle.dispose();
+      this.buildingsHandle = null;
     }
-    if (!cartography) return;
+    if (this.roadsHandle) {
+      this.scene.remove(this.roadsHandle.group);
+      this.roadsHandle.dispose();
+      this.roadsHandle = null;
+    }
+    if (this.greeneryHandle) {
+      this.scene.remove(this.greeneryHandle.group);
+      this.greeneryHandle.dispose();
+      this.greeneryHandle = null;
+    }
+  }
 
-    const geom = buildSurgutBuildingsGeometry(cartography, this.projection);
-    if (!geom) return;
+  private rebuildRoadInfrastructureOnly() {
+    if (this.roadsHandle) {
+      this.scene.remove(this.roadsHandle.group);
+      this.roadsHandle.dispose();
+      this.roadsHandle = null;
+    }
+    if (!this.pendingCartography) return;
 
-    const cfg = LIGHTING[this.atmosphere];
-    const mat = new THREE.MeshStandardMaterial({
-      color: cfg.buildingBaseColor,
-      roughness: cfg.buildingRoughness,
-      metalness: 0.08,
-      vertexColors: true,
-    });
-
-    const glowUniform = this.buildingsShaderUniforms.uWindowGlow;
-    mat.onBeforeCompile = (shader) => {
-      shader.uniforms.uWindowGlow = glowUniform;
-
-      shader.vertexShader = shader.vertexShader
-        .replace(
-          "#include <common>",
-          `#include <common>
-           varying vec2 vBuildUv;
-           varying float vBuildShade;
-           varying float vBuildSeed;`,
-        )
-        .replace(
-          "#include <begin_vertex>",
-          `#include <begin_vertex>
-           vBuildUv = uv;
-           vBuildShade = color.r;
-           vBuildSeed = color.b;`,
-        );
-
-      shader.fragmentShader = shader.fragmentShader
-        .replace(
-          "#include <common>",
-          `#include <common>
-           uniform float uWindowGlow;
-           varying vec2 vBuildUv;
-           varying float vBuildShade;
-           varying float vBuildSeed;
-
-           float winHash(vec2 p) {
-             return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453123);
-           }`,
-        )
-        .replace(
-          "#include <color_fragment>",
-          `#include <color_fragment>
-           float heightGrad = vBuildUv.x < 0.0 ? 1.06 : mix(0.82, 1.04, clamp(vBuildUv.y / 24.0, 0.0, 1.0));
-           diffuseColor.rgb = diffuse * (vBuildShade * heightGrad);`,
-        )
-        .replace(
-          "#include <emissivemap_fragment>",
-          `#include <emissivemap_fragment>
-           if (uWindowGlow > 0.01 && vBuildUv.x >= 0.0 && vBuildUv.y > 2.4) {
-             vec2 grid = vec2(vBuildUv.x / 2.5, vBuildUv.y / 3.1);
-             vec2 cell = floor(grid);
-             vec2 f = fract(grid);
-             float pane = step(0.18, f.x) * step(f.x, 0.82) * step(0.26, f.y) * step(f.y, 0.78);
-             float rnd = winHash(cell + vec2(vBuildSeed * 53.0, vBuildSeed * 17.0));
-             float lit = step(0.56, rnd);
-             float warmMix = step(0.72, fract(rnd * 13.7));
-             vec3 winColor = mix(vec3(1.0, 0.78, 0.44), vec3(0.74, 0.90, 1.0), warmMix);
-             totalEmissiveRadiance += winColor * pane * lit * uWindowGlow * (0.55 + 0.45 * fract(rnd * 29.1));
-           }`,
-        );
-    };
-
-    const mesh = new THREE.Mesh(geom, mat);
-    mesh.castShadow = true;
-    mesh.receiveShadow = true;
-    mesh.frustumCulled = false;
-    mesh.visible = this.mode3d;
-    mesh.renderOrder = 2;
-
-    this.buildingsMat = mat;
-    this.buildingsMesh = mesh;
-    this.scene.add(mesh);
+    const roads = buildRoadInfrastructure(
+      this.pendingCartography,
+      this.worldRouteLines,
+      this.worldStops,
+      SURGUT_ORIGIN,
+      this.toEnu,
+    );
+    roads.setAtmosphere(this.atmosphere);
+    this.roadsHandle = roads;
+    this.scene.add(roads.group);
     this.map?.triggerRepaint();
   }
 
-  private disposeFleetParts() {
-    for (const part of this.busParts) {
-      this.busGroup.remove(part.mesh);
+  private rebuildWorldAssets() {
+    this.disposeWorldAssets();
+    const cartography = this.pendingCartography;
+    if (!cartography) return;
+
+    // 1. Realistic 3D road surfaces, curbs, dashed markings, zebra crosswalks, lane arrows
+    const roads = buildRoadInfrastructure(
+      cartography,
+      this.worldRouteLines,
+      this.worldStops,
+      SURGUT_ORIGIN,
+      this.toEnu,
+    );
+    roads.setAtmosphere(this.atmosphere);
+    this.roadsHandle = roads;
+    this.scene.add(roads.group);
+
+    // 2. Realistic architectural 3D buildings (socle, sky-blue window facades, parapets, penthouses)
+    const buildings = buildRealisticBuildings(cartography, this.toEnu);
+    buildings.setAtmosphere(this.atmosphere);
+    buildings.group.visible = this.mode3d;
+    this.buildingsHandle = buildings;
+    this.scene.add(buildings.group);
+
+    // 3. Instanced realistic Siberian trees (deciduous & conifers, zero overlap with roads/buildings)
+    const greenery = buildCityGreenery(cartography, SURGUT_ORIGIN, this.toEnu);
+    greenery.setAtmosphere(this.atmosphere);
+    greenery.group.visible = this.mode3d;
+    this.greeneryHandle = greenery;
+    this.scene.add(greenery.group);
+
+    this.map?.triggerRepaint();
+  }
+
+  private disposeLoadedModel(loaded: LoadedBusModel) {
+    this.busGroup.remove(loaded.group);
+    for (const part of loaded.parts) {
       part.mesh.geometry.dispose();
       part.material.dispose();
     }
-    this.busParts = [];
+    loaded.parts = [];
   }
 
-  private buildFallbackFleet() {
-    this.disposeFleetParts();
-    const cfg = LIGHTING[this.atmosphere];
+  private disposeAllBusModels() {
+    for (const loaded of this.modelRegistry.values()) {
+      this.disposeLoadedModel(loaded);
+    }
+    this.modelRegistry.clear();
+  }
 
-    const addPart = (
-      geom: THREE.BufferGeometry,
-      mat: THREE.MeshStandardMaterial,
-      role: InstancedBusPart["role"] = "other",
-    ) => {
-      const im = new THREE.InstancedMesh(geom, mat, MAX_BUSES);
-      im.count = 0;
-      im.castShadow = true;
-      im.receiveShadow = true;
-      im.frustumCulled = false;
-      im.renderOrder = 10;
-      this.busGroup.add(im);
-      this.busParts.push({ mesh: im, material: mat, role });
+  private ensureRequestedModelsLoaded() {
+    const needed = new Set<string>();
+    needed.add(DEFAULT_PROCEDURAL_MODEL_ID);
+    needed.add(this.defaultBusModelId);
+    for (const modelId of Object.values(this.busModelOverrides)) {
+      if (modelId) needed.add(modelId);
+    }
+    for (const id of needed) {
+      this.ensureModelLoaded(id);
+    }
+  }
+
+  private ensureModelLoaded(modelId: string) {
+    const preset = this.knownPresets.get(modelId);
+    const url =
+      preset?.url ??
+      (modelId === DEFAULT_PROCEDURAL_MODEL_ID ? "procedural:liaz" : "");
+    if (!url) return;
+
+    const existing = this.modelRegistry.get(modelId);
+    if (existing && existing.url === url) return;
+    if (existing) {
+      this.disposeLoadedModel(existing);
+      this.modelRegistry.delete(modelId);
+    }
+
+    const group = new THREE.Group();
+    group.name = `bus-model-${modelId}`;
+    this.busGroup.add(group);
+
+    if (url.startsWith("procedural:")) {
+      const proceduralRoot = createDetailedProceduralBus();
+      const parts = extractInstancedPartsFromRoot(
+        proceduralRoot,
+        this.atmosphere,
+      );
+      for (const p of parts) group.add(p.mesh);
+      this.modelRegistry.set(modelId, {
+        id: modelId,
+        url,
+        group,
+        parts,
+        status: "ready",
+      });
+      return;
+    }
+
+    const entry: LoadedBusModel = {
+      id: modelId,
+      url,
+      group,
+      parts: [],
+      status: "loading",
     };
+    this.modelRegistry.set(modelId, entry);
 
-    // Main ivory body (12m x 2.2m x 2.55m, +X front)
-    const body = new THREE.BoxGeometry(11.8, 2.25, 2.55);
-    body.translate(0, 1.65, 0);
-    addPart(
-      body,
-      new THREE.MeshStandardMaterial({
-        color: 0xf4f5ef,
-        roughness: 0.42,
-        metalness: 0.1,
-      }),
-    );
-
-    // Surgut turquoise lower livery band
-    const band = new THREE.BoxGeometry(11.86, 0.72, 2.58);
-    band.translate(0, 0.82, 0);
-    addPart(
-      band,
-      new THREE.MeshStandardMaterial({
-        color: 0x0f9aa7,
-        roughness: 0.35,
-        metalness: 0.15,
-      }),
-    );
-
-    // Tinted panoramic windscreen & side glazing
-    const glass = new THREE.BoxGeometry(11.4, 1.12, 2.6);
-    glass.translate(0.18, 2.02, 0);
-    addPart(
-      glass,
-      new THREE.MeshStandardMaterial({
-        color: 0x1a2c3d,
-        roughness: 0.12,
-        metalness: 0.45,
-      }),
-    );
-
-    // Headlamps (+X)
-    const lamps = new THREE.BoxGeometry(0.18, 0.24, 1.9);
-    lamps.translate(5.92, 0.85, 0);
-    addPart(
-      lamps,
-      new THREE.MeshStandardMaterial({
-        color: 0xfff8e1,
-        emissive: 0xffeec2,
-        emissiveIntensity: cfg.headlampEmissive,
-        roughness: 0.2,
-      }),
-      "headlamp",
-    );
-
-    // Tail lamps (-X)
-    const tail = new THREE.BoxGeometry(0.16, 0.28, 1.86);
-    tail.translate(-5.92, 0.95, 0);
-    addPart(
-      tail,
-      new THREE.MeshStandardMaterial({
-        color: 0xe62938,
-        emissive: 0xff2233,
-        emissiveIntensity: cfg.tailLampEmissive,
-        roughness: 0.2,
-      }),
-      "taillamp",
-    );
-  }
-
-  private loadGlbAssets() {
-    const loader = new GLTFLoader();
-
-    // 1. Real Surgut low-floor bus GLB -> converted into InstancedMesh fleet (256 capacity)
-    loader.load(
-      "/models/surgut-bus.glb",
+    this.gltfLoader.load(
+      url,
       (gltf) => {
-        if (this.disposed) return;
-        const cfg = LIGHTING[this.atmosphere];
-        const nextParts: InstancedBusPart[] = [];
-
-        gltf.scene.updateMatrixWorld(true);
-        gltf.scene.traverse((obj) => {
-          if (!(obj instanceof THREE.Mesh)) return;
-          const rawGeom = obj.geometry;
-          if (!rawGeom) return;
-
-          const geom = rawGeom.clone();
-          geom.applyMatrix4(obj.matrixWorld);
-
-          const srcMat = Array.isArray(obj.material)
-            ? obj.material[0]
-            : obj.material;
-          const name = (srcMat?.name || obj.name || "").toLowerCase();
-
-          let mat: THREE.MeshStandardMaterial;
-          if (srcMat instanceof THREE.MeshStandardMaterial) {
-            mat = srcMat.clone();
+        if (this.disposed || this.modelRegistry.get(modelId) !== entry) return;
+        try {
+          const normalized = normalizeBusModelRoot(gltf.scene, 12.0);
+          const parts = extractInstancedPartsFromRoot(
+            normalized,
+            this.atmosphere,
+          );
+          if (parts.length > 0) {
+            for (const p of parts) entry.group.add(p.mesh);
+            entry.parts = parts;
+            entry.status = "ready";
+            this.syncBusInstances();
+            this.map?.triggerRepaint();
           } else {
-            mat = new THREE.MeshStandardMaterial({
-              color: 0xe8ece8,
-              roughness: 0.5,
-            });
+            entry.status = "error";
           }
-
-          let role: InstancedBusPart["role"] = "other";
-          if (name.includes("headlamp")) {
-            role = "headlamp";
-            mat.emissive = new THREE.Color(0xfff1c9);
-            mat.emissiveIntensity = cfg.headlampEmissive;
-          } else if (name.includes("tail")) {
-            role = "taillamp";
-            mat.emissive = new THREE.Color(0xff2536);
-            mat.emissiveIntensity = cfg.tailLampEmissive;
-          } else if (name.includes("destination") || name.includes("display")) {
-            role = "display";
-            mat.emissive = new THREE.Color(0xffb830);
-            mat.emissiveIntensity = this.atmosphere === "day" ? 0.55 : 1.75;
-          } else if (name.includes("glazing") || name.includes("windscreen")) {
-            mat.roughness = 0.14;
-            mat.metalness = 0.35;
-          }
-
-          const im = new THREE.InstancedMesh(geom, mat, MAX_BUSES);
-          im.count = 0;
-          im.castShadow = true;
-          im.receiveShadow = true;
-          im.frustumCulled = false;
-          im.renderOrder = 10;
-          nextParts.push({ mesh: im, material: mat, role });
-        });
-
-        if (nextParts.length > 0) {
-          this.disposeFleetParts();
-          for (const part of nextParts) {
-            this.busGroup.add(part.mesh);
-          }
-          this.busParts = nextParts;
-          this.usingGlbFleet = true;
-          this.syncBusInstances();
-          this.map?.triggerRepaint();
+        } catch (err) {
+          console.warn(`Failed to normalize bus model "${modelId}":`, err);
+          entry.status = "error";
         }
       },
       undefined,
-      () => {
-        /* Fallback stylized 3D bus fleet remains active seamlessly */
+      (err) => {
+        if (this.disposed || this.modelRegistry.get(modelId) !== entry) return;
+        console.warn(`Failed to load bus model "${modelId}" (${url}):`, err);
+        entry.status = "error";
       },
     );
+  }
 
-    // 2. Real Park za Saymoy 3D bus shelter GLB
-    loader.load(
+  private loadShelterAsset() {
+    this.gltfLoader.load(
       "/models/park-za-saymoy-shelter.glb",
       (gltf) => {
         if (this.disposed) return;
@@ -1128,7 +1192,7 @@ export class ThreeSurgutLayer implements CustomLayerInterface {
           SHELTER_COORD[0],
           SHELTER_COORD[1],
         );
-        root.position.set(pos.x, 0.035, pos.z);
+        root.position.set(pos.x, 0.04, pos.z);
         root.rotation.y = (-76 * Math.PI) / 180;
         root.visible = this.mode3d;
         root.traverse((obj) => {
@@ -1144,58 +1208,61 @@ export class ThreeSurgutLayer implements CustomLayerInterface {
       },
       undefined,
       () => {
-        /* Shelter is optional visual landmark */
+        /* Shelter is an optional visual landmark */
       },
     );
   }
 
+  private resolveReadyModelId(vehicleId: string): string {
+    const desired =
+      this.busModelOverrides[vehicleId] || this.defaultBusModelId;
+    const loaded = this.modelRegistry.get(desired);
+    if (loaded && loaded.status === "ready" && loaded.parts.length > 0) {
+      return desired;
+    }
+    return DEFAULT_PROCEDURAL_MODEL_ID;
+  }
+
   private syncBusInstances() {
     const count = Math.min(this.buses.length, MAX_BUSES);
-    let ringCount = 0;
     let foundSelected = false;
     this.hudScratch.length = 0;
+
+    this.modelCounts.clear();
+    for (const id of this.modelRegistry.keys()) {
+      this.modelCounts.set(id, 0);
+    }
 
     for (let i = 0; i < count; i++) {
       const bus = this.buses[i];
       const local = this.projection.lngLatToLocal(bus.lon, bus.lat);
       const rotY = ((90 - bus.headingDeg) * Math.PI) / 180;
 
-      this.dummyObj.position.set(local.x, 0.05, local.z);
+      this.dummyObj.position.set(local.x, 0.06, local.z);
       this.dummyObj.rotation.set(0, rotY, 0);
       this.dummyObj.scale.set(1, 1, 1);
       this.dummyObj.updateMatrix();
 
-      for (let p = 0; p < this.busParts.length; p++) {
-        this.busParts[p].mesh.setMatrixAt(i, this.dummyObj.matrix);
+      const modelId = this.resolveReadyModelId(bus.id);
+      const model = this.modelRegistry.get(modelId);
+      if (model && model.parts.length > 0) {
+        const slot = this.modelCounts.get(modelId) ?? 0;
+        if (slot < MAX_BUSES) {
+          for (let p = 0; p < model.parts.length; p++) {
+            model.parts[p].mesh.setMatrixAt(slot, this.dummyObj.matrix);
+          }
+          this.modelCounts.set(modelId, slot + 1);
+        }
       }
 
       if (bus.selected) {
         foundSelected = true;
-        this.selectedHaloMesh.visible = true;
-        this.selectedHaloMesh.position.set(local.x, 0.1, local.z);
-        this.selectedHaloMesh.rotation.set(0, rotY, 0);
-      }
-
-      if (bus.tone !== "normal") {
-        this.dummyObj.position.set(local.x, 0.085, local.z);
-        this.dummyObj.rotation.set(0, 0, 0);
-        this.dummyObj.updateMatrix();
-        this.statusRingMesh.setMatrixAt(ringCount, this.dummyObj.matrix);
-        if (bus.tone === "deviation") {
-          this.statusRingColors[ringCount * 3] = 1.0;
-          this.statusRingColors[ringCount * 3 + 1] = 0.24;
-          this.statusRingColors[ringCount * 3 + 2] = 0.3;
-        } else if (bus.tone === "jam") {
-          this.statusRingColors[ringCount * 3] = 0.98;
-          this.statusRingColors[ringCount * 3 + 1] = 0.72;
-          this.statusRingColors[ringCount * 3 + 2] = 0.14;
-        } else {
-          this.statusRingColors[ringCount * 3] = 0.65;
-          this.statusRingColors[ringCount * 3 + 1] = 0.54;
-          this.statusRingColors[ringCount * 3 + 2] = 0.98;
-        }
-        this.statusRingActive[ringCount] = 1.0;
-        ringCount++;
+        this.selectionRingMesh.visible = true;
+        this.selectionRingMesh.position.set(local.x, 0.165, local.z);
+        this.selectionRingMesh.rotation.set(0, rotY, 0);
+        this.selectionRingMat.uniforms.uColor.value.setHex(
+          statusHexForTone(bus.tone),
+        );
       }
 
       this.hudScratch.push({
@@ -1205,38 +1272,42 @@ export class ThreeSurgutLayer implements CustomLayerInterface {
         tone: bus.tone,
         selected: bus.selected,
         x: local.x,
-        y: 0.05,
+        y: 0.06,
         z: local.z,
       });
     }
 
     if (!foundSelected) {
-      this.selectedHaloMesh.visible = false;
+      this.selectionRingMesh.visible = false;
     }
 
-    for (let p = 0; p < this.busParts.length; p++) {
-      const im = this.busParts[p].mesh;
-      im.count = count;
-      im.instanceMatrix.needsUpdate = true;
+    for (const [id, model] of this.modelRegistry.entries()) {
+      const used = this.modelCounts.get(id) ?? 0;
+      for (let p = 0; p < model.parts.length; p++) {
+        const im = model.parts[p].mesh;
+        im.count = used;
+        im.visible = used > 0;
+        if (used > 0) {
+          im.instanceMatrix.needsUpdate = true;
+        }
+      }
     }
-
-    this.statusRingMesh.count = ringCount;
-    this.statusRingMesh.instanceMatrix.needsUpdate = true;
-    this.statusRingColorAttr.needsUpdate = true;
-    this.statusRingActiveAttr.needsUpdate = true;
   }
 
   get isGlbLoaded() {
-    return this.usingGlbFleet;
+    for (const model of this.modelRegistry.values()) {
+      if (!model.url.startsWith("procedural:") && model.status === "ready") {
+        return true;
+      }
+    }
+    return false;
   }
 
   private syncCameraFromMapLibre(options: CustomRenderMethodInput) {
-    // Float64 matrix multiply: P_mercator_f64 * M_origin_f64 -> zero Float32 jitter at zoom 18-20
     const mainMatrix = options.defaultProjectionData.mainMatrix;
     this.mvpMat.fromArray(mainMatrix as unknown as number[]);
     this.mvpMat.multiply(this.projection.originMatrix);
 
-    // Exact camera pose decomposition so PBR speculars, shadows, and HUD billboards are physically accurate
     this.invMvpMat.copy(this.mvpMat).invert();
     const e = this.invMvpMat.elements;
     const wEye = e[11];
@@ -1279,37 +1350,36 @@ export class ThreeSurgutLayer implements CustomLayerInterface {
     if (!this.map) return;
     const center = this.map.getCenter();
     const local = this.projection.lngLatToLocal(center.lng, center.lat);
-    // Quantize shadow box target to 2m grid to eliminate shadow edge shimmer while panning
     const tx = Math.round(local.x / 2) * 2;
     const tz = Math.round(local.z / 2) * 2;
 
     const dir = LIGHTING[this.atmosphere].sunDir;
     this.sunLight.target.position.set(tx, 0, tz);
     this.sunLight.target.updateMatrixWorld();
-    this.sunLight.position.set(tx + dir.x * 560, dir.y * 560, tz + dir.z * 560);
+    this.sunLight.position.set(tx + dir.x * 540, dir.y * 540, tz + dir.z * 540);
 
-    this.shadowPlane.position.set(tx, 0.03, tz);
+    this.shadowPlane.position.set(tx, 0.025, tz);
   }
 
   render(gl: WebGL2RenderingContext, options: CustomRenderMethodInput) {
     if (!this.renderer || !this.map || this.disposed) return;
 
     const nowSec = performance.now() * 0.001;
-    this.selectedHaloMat.uniforms.uTime.value = nowSec;
-    this.statusRingMat.uniforms.uTime.value = nowSec;
-    for (let i = 0; i < this.corridorMaterials.length; i++) {
-      this.corridorMaterials[i].uniforms.uTime.value = nowSec;
-    }
+    this.forwardRibbonMat.uniforms.uTime.value = nowSec;
 
     this.syncCameraFromMapLibre(options);
     this.syncSunShadowBox();
 
-    // Update GPU billboard HUD atlas (1 draw call, semantic zoom LOD)
     this.hudAtlas.setCameraBasis(this.camRight, this.camUp, this.camEye);
     this.hudAtlas.update(this.hudScratch, this.map.getZoom(), this.camEye);
 
     this.renderer.resetState();
-    this.renderer.setViewport(0, 0, gl.drawingBufferWidth, gl.drawingBufferHeight);
+    this.renderer.setViewport(
+      0,
+      0,
+      gl.drawingBufferWidth,
+      gl.drawingBufferHeight,
+    );
     this.renderer.render(this.scene, this.camera);
     gl.bindVertexArray(null);
   }

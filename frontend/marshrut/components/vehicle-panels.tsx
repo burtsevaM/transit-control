@@ -1,15 +1,21 @@
 "use client";
 
 import Link from "next/link";
+import { useRef, useState, type ChangeEvent } from "react";
 import {
+  Box,
   BusFront,
   Clock3,
   MapPin,
+  RotateCcw,
   Satellite,
   TriangleAlert,
+  Upload,
   Wrench,
 } from "lucide-react";
 import { usePathname } from "next/navigation";
+import { DEFAULT_BUS_MODELS, type BusModelPreset } from "@/lib/bus-models";
+import { SIM_FLAG_DELAYED, sampleSimBusPose } from "@/lib/sim-adapter";
 import {
   coordinate,
   displayTime,
@@ -25,6 +31,12 @@ import {
 import { useSession } from "./session";
 import { MapPanel, usePanels } from "./panels";
 
+function shortModelLabel(preset: BusModelPreset): string {
+  if (preset.id === "procedural-liaz") return "Детальный 3D";
+  if (preset.id === "surgut-glb") return "Сургут GLB";
+  return preset.name;
+}
+
 export function VehiclePanel() {
   const {
     run,
@@ -35,10 +47,61 @@ export function VehiclePanel() {
     cameraMode,
     cursor,
     simBundle,
+    defaultBusModelId,
+    setDefaultBusModelId,
+    busModelOverrides,
+    setBusModelForVehicle,
+    customBusModels,
+    registerCustomBusModel,
   } = useSession();
   const { open, close } = usePanels();
   const page = usePathname();
+  const [modelScope, setModelScope] = useState<"vehicle" | "fleet">("vehicle");
+  const fileInputRef = useRef<HTMLInputElement>(null);
+
   const simBus = simBundle?.buses.find((b) => b.vehicle_id === selected);
+  const simPose = simBus ? sampleSimBusPose(simBus, cursor, true) : null;
+  const inJamWindow = Boolean(
+    simBundle?.jam_corridor.windows.some(
+      ([startS, endS]) => cursor >= startS && cursor <= endS,
+    ),
+  );
+  const isSimDelayed = Boolean(
+    simPose &&
+      ((simPose.flags & SIM_FLAG_DELAYED) !== 0 ||
+        (inJamWindow && simPose.speedKmh < 10)),
+  );
+
+  // Clean 3-color status pill: Синяя (Вовремя), Оранжевая (Опаздывает), Красная (Сбился с пути)
+  const pill =
+    status.departure !== null
+      ? {
+          tone: "critical",
+          label: "Сбился с пути",
+          detail: `${Math.round(status.departure)} м`,
+        }
+      : status.tone === "warning" ||
+          status.tone === "critical" ||
+          isSimDelayed ||
+          Boolean(status.quality)
+        ? {
+            tone: "warning",
+            label: "Опаздывает",
+            detail: status.value || "",
+          }
+        : {
+            tone: "blue",
+            label: "Вовремя",
+            detail: status.value || "",
+          };
+
+  const allModels = [...DEFAULT_BUS_MODELS, ...customBusModels];
+  const hasOverride = Boolean(selected && busModelOverrides[selected]);
+  const activeModelId =
+    (selected ? busModelOverrides[selected] : undefined) ?? defaultBusModelId;
+  const activeModel =
+    allModels.find((m) => m.id === activeModelId) ?? allModels[0];
+
   const id = simBus?.trip_id
     ? simBus.trip_id
     : /^V\d+$/.test(selected)
@@ -57,6 +120,27 @@ export function VehiclePanel() {
         eventVehicle(event) === selected &&
         isActive(event, cursor),
     );
+
+  function handleSelectModel(modelId: string) {
+    if (!selected) return;
+    if (modelScope === "fleet") {
+      setDefaultBusModelId(modelId);
+      setBusModelForVehicle(selected, null);
+    } else {
+      setBusModelForVehicle(selected, modelId);
+    }
+  }
+
+  function handleFileChange(event: ChangeEvent<HTMLInputElement>) {
+    const file = event.target.files?.[0];
+    if (!file) return;
+    registerCustomBusModel(
+      file,
+      modelScope === "vehicle" && selected ? selected : undefined,
+    );
+    event.target.value = "";
+  }
+
   return (
     <MapPanel id="vehicle">
       {selected ? (
@@ -72,15 +156,26 @@ export function VehiclePanel() {
               </p>
             </div>
           </div>
-          <p className={"bus-status-pill " + status.tone}>
-            {status.label}
-            {status.value ? " · " + status.value : ""}
+          <p className={"bus-status-pill " + pill.tone}>
+            <i className="dot" aria-hidden="true" />
+            <span>
+              {pill.label}
+              {pill.detail ? " · " + pill.detail : ""}
+            </span>
           </p>
+          {status.quality && (
+            <p className="muted confirmed-arrival">
+              Сигнал GPS: {status.quality}
+            </p>
+          )}
           {simBus?.math && (
             <p className="muted confirmed-arrival">
-              MATH:{" "}
-              {simBus.math.verdict === "pass" ? "Зачёт" : "Нарушение"} · охват
-              остановок {Math.round(simBus.math.stop_coverage * 100)}%
+              Оценка рейса:{" "}
+              {simBus.math.verdict === "pass"
+                ? "без нарушений"
+                : "есть отклонения"}{" "}
+              · пройдено {Math.round(simBus.math.stop_coverage * 100)}%
+              остановок
             </p>
           )}
           {breakdown && (
@@ -109,7 +204,7 @@ export function VehiclePanel() {
           <div className="vehicle-detail">
             <Clock3 size={20} />
             <span>
-              Последняя надёжная точка
+              Последняя отметка
               <strong>
                 {status.last ? displayTime(status.last.timestamp) : "—"}
               </strong>
@@ -123,6 +218,87 @@ export function VehiclePanel() {
               {displayTime(status.confirmed.actual)}
             </p>
           )}
+
+          <div className="bus-model-section">
+            <div className="bus-model-header">
+              <span className="bus-model-title">
+                <Box size={15} aria-hidden="true" />
+                <b>3D-модель автобуса</b>
+              </span>
+              {hasOverride && (
+                <button
+                  type="button"
+                  className="model-reset-btn"
+                  title="Вернуть модель по умолчанию для парка"
+                  onClick={() => setBusModelForVehicle(selected, null)}
+                >
+                  <RotateCcw size={12} aria-hidden="true" />
+                  <span>Сбросить</span>
+                </button>
+              )}
+            </div>
+            <div
+              className="segmented model-scope"
+              role="group"
+              aria-label="Применить 3D-модель"
+            >
+              <button
+                type="button"
+                aria-pressed={modelScope === "vehicle"}
+                onClick={() => setModelScope("vehicle")}
+              >
+                Этот автобус
+              </button>
+              <button
+                type="button"
+                aria-pressed={modelScope === "fleet"}
+                onClick={() => setModelScope("fleet")}
+              >
+                Весь парк
+              </button>
+            </div>
+            <div
+              className="model-pills"
+              role="group"
+              aria-label="Выбор 3D-модели автобуса"
+            >
+              {allModels.map((preset) => (
+                <button
+                  key={preset.id}
+                  type="button"
+                  className="model-pill"
+                  title={preset.name}
+                  aria-pressed={activeModelId === preset.id}
+                  onClick={() => handleSelectModel(preset.id)}
+                >
+                  {shortModelLabel(preset)}
+                </button>
+              ))}
+            </div>
+            <input
+              ref={fileInputRef}
+              type="file"
+              accept=".glb,.gltf"
+              className="sr-only"
+              aria-label="Загрузить .glb модель из Blender"
+              onChange={handleFileChange}
+            />
+            <button
+              type="button"
+              className="secondary full model-upload-btn"
+              onClick={() => fileInputRef.current?.click()}
+            >
+              <Upload size={14} aria-hidden="true" />
+              <span>Загрузить .glb из Blender</span>
+            </button>
+            {activeModel && (
+              <small className="muted bus-model-caption">
+                {activeModel.description}
+                {hasOverride ? " · выбрано для этого автобуса" : ""}
+              </small>
+            )}
+          </div>
+
           <div className="vehicle-actions">
             <Link
               className="primary full"
@@ -133,6 +309,7 @@ export function VehiclePanel() {
             </Link>
             {cameraMode !== "3F" && (
               <button
+                type="button"
                 className="secondary full"
                 disabled={!status.last && !run.truth?.[selected]?.length}
                 onClick={() => {
@@ -265,7 +442,7 @@ export function GpsDetails() {
         {(simulation || showQaTruth) && (
           <span>
             <i />
-            {showQaTruth ? "QA эталон (ground truth)" : "Позиция в симуляции"}
+            {showQaTruth ? "Эталонная траектория" : "Позиция по сценарию"}
           </span>
         )}
         <span>

@@ -12,6 +12,7 @@ import {
   Pause,
   Play,
   Plus,
+  SlidersHorizontal,
   Sun,
   Sunset,
   Upload,
@@ -22,6 +23,7 @@ import {
   useEffect,
   useMemo,
   useRef,
+  useState,
   type CSSProperties,
   type ReactNode,
 } from "react";
@@ -48,18 +50,18 @@ const navigation = [
 ] as const;
 
 const datasetOptions: readonly [SimDatasetId, string][] = [
-  ["surgut-showcase", "SIM 4 авт."],
-  ["surgut-100", "SIM 100 авт."],
-  ["local", "Локальный"],
+  ["surgut-showcase", "Сургут · Обзор"],
+  ["surgut-100", "100 автобусов"],
+  ["local", "Конструктор"],
 ];
 
 const atmosphereOptions: readonly [AtmospherePreset, string, typeof Sun][] = [
   ["day", "День", Sun],
-  ["dusk", "Сумерки FSD", Sunset],
-  ["night", "Ночь FSD", Moon],
+  ["dusk", "Вечер", Sunset],
+  ["night", "Ночь", Moon],
 ];
 
-const speedPresets = [1, 5, 15, 30] as const;
+const speedPresets = [1, 2, 5, 10] as const;
 
 type ShowcaseJump = {
   id: string;
@@ -138,21 +140,21 @@ function showcaseJumps(bundle: SimBundle): ShowcaseJump[] {
   return [
     {
       id: "jam",
-      label: "Пробка",
+      label: "Затор на 30 лет Победы",
       second: jamSecond,
       vehicleId: trafficVehicleId ?? bundle.buses[0]?.vehicle_id,
       focus: jamFocus,
     },
     {
       id: "gps",
-      label: "Камера GPS",
+      label: "Сбой GPS",
       second: gpsEvent?.second ?? Math.round(bundle.meta.first_event_s),
       vehicleId: gpsEvent?.vehicleId ?? bundle.buses[0]?.vehicle_id,
       focus: gpsEvent?.focus ?? bundle.center,
     },
     {
       id: "detour",
-      label: bestDev ? `Объезд ${bestDev.distanceM}м` : "Объезд 526м",
+      label: "Объезд маршрута",
       second: bestDev?.second ?? Math.round(bundle.meta.peak_at_s),
       vehicleId: bestDev?.vehicleId ?? bundle.buses[1]?.vehicle_id,
       focus: bestDev?.focus ?? bundle.center,
@@ -196,12 +198,34 @@ function Shell({ children }: { children: ReactNode }) {
     setAtmosphere,
     showQaTruth,
     setShowQaTruth,
+    showDevTools,
+    setShowDevTools,
     simLoading,
     simError,
     playbackRate,
     setPlaybackRate,
     fps,
   } = useSession();
+  const [layersOpen, setLayersOpen] = useState(false);
+  const layersMenuRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!layersOpen) return;
+    function handlePointerDown(event: PointerEvent) {
+      if (!layersMenuRef.current?.contains(event.target as Node)) {
+        setLayersOpen(false);
+      }
+    }
+    function handleKeyDown(event: KeyboardEvent) {
+      if (event.key === "Escape") setLayersOpen(false);
+    }
+    document.addEventListener("pointerdown", handlePointerDown);
+    document.addEventListener("keydown", handleKeyDown);
+    return () => {
+      document.removeEventListener("pointerdown", handlePointerDown);
+      document.removeEventListener("keydown", handleKeyDown);
+    };
+  }, [layersOpen]);
   const selectOnMap = useCallback(
     (id: string) => {
       setSelected(id);
@@ -252,28 +276,17 @@ function Shell({ children }: { children: ReactNode }) {
   );
 
   const currentClock = useMemo(() => {
-    if (run.start !== undefined) {
-      return displayTime(run.start + cursor * 1000);
-    }
-    return simulationTime(run.scenario, cursor);
+    const raw =
+      run.start !== undefined
+        ? displayTime(run.start + cursor * 1000)
+        : simulationTime(run.scenario, cursor);
+    return raw.slice(0, 5);
   }, [run.start, run.scenario, cursor]);
 
   const activeRate = simBundle ? playbackRate : draft.rate;
   const showMonitoringDock =
     page === "/monitoring" &&
     (Boolean(simBundle) || run.source === "simulation");
-
-  const modeLabel = simLoading
-    ? "Загрузка SIM…"
-    : simBundle
-      ? simBundle.id === "surgut-100"
-        ? "SIM 100"
-        : "SIM v2"
-      : run.source === "import"
-        ? "Импорт"
-        : run.source === "demo"
-          ? "Локальный"
-          : "Симуляция";
 
   const tripDateLabel = useMemo(() => {
     if (!simBundle?.meta.start_at) return "28 ноября 2026";
@@ -386,46 +399,107 @@ function Shell({ children }: { children: ReactNode }) {
               }
             >
               <Video size={15} aria-hidden="true" />
-              <span>3F Дрон</span>
+              <span>За автобусом</span>
             </button>
           )}
           {page === "/simulator" ? (
             <button
+              type="button"
               className="glass capsule"
               onClick={() => setOverlay("library")}
             >
-              <Layers3 size={17} />
+              <Layers3 size={16} />
               <span>Сценарии</span>
             </button>
           ) : page === "/trips" ? (
             <span className="glass capsule">
-              <Clock3 size={17} />
+              <Clock3 size={16} />
               <span>{tripDateLabel}</span>
             </span>
           ) : (
             <button
+              type="button"
               className="glass capsule"
               onClick={() => setOverlay("import")}
             >
-              <Upload size={16} />
+              <Upload size={15} />
               <span>Трек</span>
             </button>
           )}
-          <span
-            className="glass capsule online live-badge"
-            title={simError || undefined}
-          >
-            <i
+          {(simLoading || simError || (showDevTools && fps > 0)) && (
+            <span
+              className="glass capsule online live-badge"
+              title={simError || undefined}
+            >
+              <i
+                className={
+                  "dot " +
+                  (simError ? "red" : simLoading ? "warn" : "success")
+                }
+              />
+              {simError ? (
+                <span>Ошибка</span>
+              ) : simLoading ? (
+                <span>Загрузка…</span>
+              ) : (
+                <span className="fps-readout-inline">{Math.round(fps)} FPS</span>
+              )}
+            </span>
+          )}
+          <div className="layers-menu" ref={layersMenuRef}>
+            <button
+              type="button"
               className={
-                "dot " +
-                (simError ? "red" : simLoading ? "warn" : "success")
+                "glass capsule layers-btn" +
+                (layersOpen || showQaTruth || showDevTools ? " active" : "")
               }
-            />
-            <span>{modeLabel}</span>
-            {fps > 0 && (
-              <span className="fps-readout">{Math.round(fps)} FPS</span>
+              aria-expanded={layersOpen}
+              aria-haspopup="dialog"
+              onClick={() => setLayersOpen((open) => !open)}
+            >
+              <SlidersHorizontal size={15} aria-hidden="true" />
+              <span>Слои</span>
+            </button>
+            {layersOpen && (
+              <div
+                className="glass layers-popover"
+                role="dialog"
+                aria-label="Настройки слоёв карты"
+              >
+                <p className="layers-popover-title">Слои и отображение</p>
+                <label className="layers-toggle-row">
+                  <span>
+                    <b>Эталон маршрута</b>
+                    <small>Показать эталонную траекторию движения</small>
+                  </span>
+                  <input
+                    type="checkbox"
+                    className="glass-toggle"
+                    checked={showQaTruth}
+                    onChange={(e) => setShowQaTruth(e.target.checked)}
+                  />
+                </label>
+                <label className="layers-toggle-row">
+                  <span>
+                    <b>Диагностика и FPS</b>
+                    <small>Показать частоту кадров и тех. данные</small>
+                  </span>
+                  <input
+                    type="checkbox"
+                    className="glass-toggle"
+                    checked={showDevTools}
+                    onChange={(e) => setShowDevTools(e.target.checked)}
+                  />
+                </label>
+                {showDevTools && (
+                  <div className="layers-dev-readout">
+                    <span>Кадров в секунду</span>
+                    <b>{fps > 0 ? `${Math.round(fps)} FPS` : "—"}</b>
+                  </div>
+                )}
+              </div>
             )}
-          </span>
+          </div>
         </div>
       </header>
       <main
@@ -456,7 +530,7 @@ function Shell({ children }: { children: ReactNode }) {
       {showMonitoringDock && (
         <section
           className="glass sim-dock"
-          aria-label="Управление воспроизведением SIM"
+          aria-label="Управление воспроизведением"
         >
           <div className="sim-dock-main">
             <button
@@ -475,14 +549,14 @@ function Shell({ children }: { children: ReactNode }) {
               <b>{currentClock}</b>
               <small>
                 {simBundle
-                  ? `${simBundle.meta.vehicles} авт. · Сургут`
-                  : "Симуляция"}
+                  ? `${simBundle.meta.vehicles} авт. на линии`
+                  : "Городская сеть"}
               </small>
             </div>
             <div className="sim-dock-scrubber">
               <input
                 type="range"
-                aria-label="Положение на шкале времени SIM"
+                aria-label="Время на линии"
                 min={0}
                 max={duration}
                 step={1}
@@ -511,14 +585,6 @@ function Shell({ children }: { children: ReactNode }) {
                 </button>
               ))}
             </div>
-            <label className="sim-dock-qa" title="Показать эталонную траекторию QA">
-              <input
-                type="checkbox"
-                checked={showQaTruth}
-                onChange={(e) => setShowQaTruth(e.target.checked)}
-              />
-              <span>QA эталон</span>
-            </label>
           </div>
           {(jumps.length > 0 || simError) && (
             <div className="sim-dock-sub">

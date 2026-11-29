@@ -62,6 +62,7 @@ export function Trips() {
     duration,
     setFocus,
     simBundle,
+    showDevTools,
   } = useSession();
   const selected = selectedId || fleetIds[0];
   const { close, preferences, updatePreferences } = usePanels();
@@ -197,9 +198,11 @@ export function Trips() {
           <small className="muted">
             {timing} ·{" "}
             {simBundle
-              ? `SIM v2 · seed ${simBundle.meta.seed}`
+              ? showDevTools
+                ? `Сургут · seed ${simBundle.meta.seed}`
+                : "Сургут · городская сеть"
               : run.source === "import"
-                ? "Импорт"
+                ? "Загруженный трек"
                 : "Сценарий " + run.scenario.seed}{" "}
             · Порог {run.scenario.threshold} м
           </small>

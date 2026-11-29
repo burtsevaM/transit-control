@@ -5,8 +5,8 @@ import "./globals.css";
 import { Workspace } from "@/components/workspace";
 
 export const metadata: Metadata = {
-  title: "Маршрут",
-  description: "Симулятор телематики и контроль выполнения маршрутов в Сургуте",
+  title: "Маршрут · Сургут",
+  description: "Мониторинг городского транспорта и маршрутов в Сургуте",
 };
 
 export const viewport: Viewport = {
@@ -15,7 +15,7 @@ export const viewport: Viewport = {
 
 export default function RootLayout({ children }: { children: ReactNode }) {
   return (
-    <html lang="ru" data-atmosphere="dusk" suppressHydrationWarning>
+    <html lang="ru" data-atmosphere="day" suppressHydrationWarning>
       <body>
         <Workspace>{children}</Workspace>
       </body>

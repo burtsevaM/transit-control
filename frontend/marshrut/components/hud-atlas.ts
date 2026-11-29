@@ -1,7 +1,15 @@
 import * as THREE from "three";
 import type { AtmospherePreset } from "@/lib/sim-types";
 
-export type BusHudTone = "normal" | "deviation" | "jam" | "gap";
+export type BusHudTone =
+  | "on_time"
+  | "late"
+  | "deviation"
+  | "normal"
+  | "jam"
+  | "gap";
+
+export type CanonicalBusHudTone = "on_time" | "late" | "deviation";
 
 export type BusHudItem = {
   id: string;
@@ -15,12 +23,29 @@ export type BusHudItem = {
   z: number;
 };
 
-const ATLAS_W = 2048;
-const ATLAS_H = 1024;
+export function normalizeBusHudTone(tone: BusHudTone): CanonicalBusHudTone {
+  if (tone === "deviation") return "deviation";
+  if (tone === "late" || tone === "jam" || tone === "gap") return "late";
+  return "on_time";
+}
+
+export function statusLabelForTone(tone: BusHudTone): string {
+  switch (normalizeBusHudTone(tone)) {
+    case "deviation":
+      return "Сбился с пути";
+    case "late":
+      return "Опаздывает";
+    default:
+      return "Вовремя";
+  }
+}
+
+const ATLAS_W = 4096;
+const ATLAS_H = 2048;
 const COLS = 16;
 const ROWS = 16;
-const SLOT_W = ATLAS_W / COLS; // 128
-const SLOT_H = ATLAS_H / ROWS; // 64
+const SLOT_W = ATLAS_W / COLS; // 256
+const SLOT_H = ATLAS_H / ROWS; // 128
 export const MAX_HUD_SLOTS = COLS * ROWS; // 256
 
 const VERTEX_SHADER = /* glsl */ `
@@ -49,10 +74,10 @@ const VERTEX_SHADER = /* glsl */ `
     }
 
     float dist = length(aAnchor - uCamPos);
-    // Keep capsules visually crisp and legible across zoom 12.5..20
-    float worldW = clamp(dist * 0.145, 4.2, 260.0) * aScale.x;
+    // Keep liquid-glass pills sleek and legible across zoom 12.5..20
+    float worldW = clamp(dist * 0.115, 2.2, 200.0) * aScale.x;
     float worldH = worldW * 0.5 * aScale.y;
-    float lift = clamp(dist * 0.022, 0.8, 36.0);
+    float lift = clamp(dist * 0.02, 0.45, 28.0);
 
     vec3 center = aAnchor + vec3(0.0, lift, 0.0);
     vec3 worldPos = center
@@ -95,40 +120,65 @@ function roundRectPath(
   ctx.closePath();
 }
 
-function toneColors(tone: BusHudTone, atmosphere: AtmospherePreset) {
+type TonePalette = {
+  accent: string;
+  border: string;
+  selectedBorder: string;
+  pillBg: string;
+  pillFg: string;
+  statusChipBg: string;
+  statusText: string;
+};
+
+/**
+ * Clean 3-color status palette (zero neon):
+ *  - on_time (Вовремя): Blue #2563eb
+ *  - late (Опаздывает): Orange #ea580c
+ *  - deviation (Сбился с пути): Red #dc2626
+ */
+function toneColors(
+  tone: BusHudTone,
+  atmosphere: AtmospherePreset,
+): TonePalette {
   const dark = atmosphere !== "day";
-  switch (tone) {
+  const canonical = normalizeBusHudTone(tone);
+
+  switch (canonical) {
     case "deviation":
       return {
-        dot: "#ff4757",
-        border: dark ? "rgba(255, 88, 102, 0.92)" : "rgba(224, 52, 61, 0.9)",
-        sub: dark ? "#ff9aa2" : "#c82832",
-        pillBg: dark ? "#681b25" : "#fde2e4",
-        pillFg: dark ? "#ffd7db" : "#b91c26",
+        accent: "#dc2626",
+        border: dark ? "rgba(220, 38, 38, 0.72)" : "rgba(220, 38, 38, 0.5)",
+        selectedBorder: "#dc2626",
+        pillBg: "#dc2626",
+        pillFg: "#ffffff",
+        statusChipBg: dark
+          ? "rgba(220, 38, 38, 0.24)"
+          : "rgba(220, 38, 38, 0.11)",
+        statusText: dark ? "#fca5a5" : "#b91c1c",
       };
-    case "jam":
+    case "late":
       return {
-        dot: "#fbbf24",
-        border: dark ? "rgba(251, 191, 36, 0.88)" : "rgba(217, 132, 12, 0.85)",
-        sub: dark ? "#fde68a" : "#9c5c06",
-        pillBg: dark ? "#5c3f0d" : "#fef0cf",
-        pillFg: dark ? "#fef3c7" : "#8c4f04",
-      };
-    case "gap":
-      return {
-        dot: "#a78bfa",
-        border: dark ? "rgba(167, 139, 250, 0.82)" : "rgba(116, 86, 196, 0.78)",
-        sub: dark ? "#c4b5fd" : "#5e43a8",
-        pillBg: dark ? "#312457" : "#ede9fe",
-        pillFg: dark ? "#ddd6fe" : "#51359c",
+        accent: "#ea580c",
+        border: dark ? "rgba(234, 88, 12, 0.72)" : "rgba(234, 88, 12, 0.48)",
+        selectedBorder: "#ea580c",
+        pillBg: "#ea580c",
+        pillFg: "#ffffff",
+        statusChipBg: dark
+          ? "rgba(234, 88, 12, 0.24)"
+          : "rgba(234, 88, 12, 0.12)",
+        statusText: dark ? "#fdba74" : "#c2410c",
       };
     default:
       return {
-        dot: dark ? "#38bdf8" : "#10b981",
-        border: dark ? "rgba(96, 165, 250, 0.65)" : "rgba(33, 98, 243, 0.45)",
-        sub: dark ? "#93c5fd" : "#2e5d75",
-        pillBg: dark ? "#193860" : "#e3edff",
-        pillFg: dark ? "#bae6fd" : "#1855db",
+        accent: "#2563eb",
+        border: dark ? "rgba(37, 99, 235, 0.64)" : "rgba(37, 99, 235, 0.36)",
+        selectedBorder: "#2563eb",
+        pillBg: "#2563eb",
+        pillFg: "#ffffff",
+        statusChipBg: dark
+          ? "rgba(37, 99, 235, 0.22)"
+          : "rgba(37, 99, 235, 0.1)",
+        statusText: dark ? "#93c5fd" : "#1d4ed8",
       };
   }
 }
@@ -140,7 +190,7 @@ function shortRouteBadge(label: string): string {
 }
 
 function shortVehicleId(id: string): string {
-  return id.length > 7 ? id.slice(0, 7) : id;
+  return id.length > 9 ? id.slice(0, 9) : id;
 }
 
 export class BusHudAtlas {
@@ -163,7 +213,23 @@ export class BusHudAtlas {
   private readonly slotHashes: string[] = new Array(MAX_HUD_SLOTS).fill("");
   private readonly idToSlot = new Map<string, number>();
   private nextSlot = 0;
-  private atmosphere: AtmospherePreset = "dusk";
+  private atmosphere: AtmospherePreset = "day";
+
+  // Camera basis cache for zero-allocation screen-space decluttering & distance culling
+  private readonly camRight = new THREE.Vector3(1, 0, 0);
+  private readonly camUp = new THREE.Vector3(0, 1, 0);
+  private readonly camFwd = new THREE.Vector3(0, 0, -1);
+  private readonly projScratch = new THREE.Vector3();
+  private readonly candidates: Array<{
+    item: BusHudItem;
+    dist: number;
+    sx: number;
+    sy: number;
+    opacity: number;
+    compact: boolean;
+  }> = [];
+  private readonly acceptedX: number[] = [];
+  private readonly acceptedY: number[] = [];
 
   constructor() {
     this.canvas = document.createElement("canvas");
@@ -222,7 +288,7 @@ export class BusHudAtlas {
   setAtmosphere(preset: AtmospherePreset) {
     if (this.atmosphere === preset) return;
     this.atmosphere = preset;
-    // Invalidate all slot hashes so active capsules redraw in new palette
+    // Invalidate all slot hashes so active pills redraw in the new frosted palette
     this.slotHashes.fill("");
   }
 
@@ -231,8 +297,12 @@ export class BusHudAtlas {
     up: THREE.Vector3,
     pos: THREE.Vector3,
   ) {
-    this.material.uniforms.uCamRight.value.copy(right);
-    this.material.uniforms.uCamUp.value.copy(up);
+    this.camRight.copy(right).normalize();
+    this.camUp.copy(up).normalize();
+    // Right-handed Three.js camera forward = up x right
+    this.camFwd.crossVectors(this.camUp, this.camRight).normalize();
+    this.material.uniforms.uCamRight.value.copy(this.camRight);
+    this.material.uniforms.uCamUp.value.copy(this.camUp);
     this.material.uniforms.uCamPos.value.copy(pos);
   }
 
@@ -253,11 +323,7 @@ export class BusHudAtlas {
     return slot;
   }
 
-  private drawSlot(
-    slot: number,
-    item: BusHudItem,
-    compact: boolean,
-  ) {
+  private drawSlot(slot: number, item: BusHudItem, compact: boolean) {
     const col = slot % COLS;
     const row = Math.floor(slot / COLS);
     const ox = col * SLOT_W;
@@ -269,146 +335,355 @@ export class BusHudAtlas {
     const dark = this.atmosphere !== "day";
     const colors = toneColors(item.tone, this.atmosphere);
     const badge = shortRouteBadge(item.routeLabel);
+    const statusLabel = statusLabelForTone(item.tone);
+    const fontFamily =
+      '-apple-system, BlinkMacSystemFont, "SF Pro Display", Inter, system-ui, sans-serif';
+
+    ctx.save();
 
     if (compact) {
-      // Compact route pill centered inside the 128x64 slot
-      const pw = 80;
-      const ph = 34;
+      // Compact frosted liquid-glass pill centered inside the 256x128 slot
+      const pw = 148;
+      const ph = 64;
       const px = ox + (SLOT_W - pw) / 2;
       const py = oy + (SLOT_H - ph) / 2;
 
-      roundRectPath(ctx, px, py, pw, ph, 17);
-      ctx.fillStyle = dark
-        ? "rgba(13, 21, 35, 0.88)"
-        : "rgba(255, 255, 255, 0.94)";
+      // Soft diffused shadow
+      ctx.shadowColor = dark
+        ? "rgba(0, 0, 0, 0.36)"
+        : "rgba(15, 23, 42, 0.16)";
+      ctx.shadowBlur = 10;
+      ctx.shadowOffsetY = 3;
+
+      roundRectPath(ctx, px, py, pw, ph, ph / 2);
+      const bgGrad = ctx.createLinearGradient(px, py, px, py + ph);
+      if (dark) {
+        bgGrad.addColorStop(0, "rgba(24, 34, 52, 0.90)");
+        bgGrad.addColorStop(1, "rgba(16, 23, 37, 0.88)");
+      } else {
+        bgGrad.addColorStop(0, "rgba(255, 255, 255, 0.94)");
+        bgGrad.addColorStop(1, "rgba(244, 248, 253, 0.90)");
+      }
+      ctx.fillStyle = bgGrad;
       ctx.fill();
-      ctx.lineWidth = item.selected ? 2.5 : 1.75;
-      ctx.strokeStyle = item.selected ? "#38bdf8" : colors.border;
+
+      ctx.shadowColor = "transparent";
+      ctx.lineWidth = item.selected ? 4 : 2.5;
+      ctx.strokeStyle = item.selected ? colors.selectedBorder : colors.border;
       ctx.stroke();
 
-      // Status dot
+      // Specular liquid-glass inner top rim
+      roundRectPath(ctx, px + 2, py + 2, pw - 4, ph - 4, ph / 2 - 2);
+      ctx.lineWidth = 1.5;
+      ctx.strokeStyle = dark
+        ? "rgba(255, 255, 255, 0.12)"
+        : "rgba(255, 255, 255, 0.9)";
+      ctx.stroke();
+
+      // Solid 3-color status dot
       ctx.beginPath();
-      ctx.arc(px + 16, py + ph / 2, 4.8, 0, Math.PI * 2);
-      ctx.fillStyle = colors.dot;
+      ctx.arc(px + 28, py + ph / 2, 10, 0, Math.PI * 2);
+      ctx.fillStyle = colors.accent;
       ctx.fill();
 
       // Route label
-      ctx.fillStyle = dark ? "#f1f5f9" : "#152a38";
-      ctx.font = "700 16px Inter, system-ui, -apple-system, sans-serif";
+      ctx.fillStyle = dark ? "#f8fafc" : "#0f172a";
+      ctx.font = `700 28px ${fontFamily}`;
       ctx.textAlign = "left";
       ctx.textBaseline = "middle";
-      ctx.fillText(badge, px + 26, py + ph / 2 + 0.5);
+      ctx.fillText(badge, px + 48, py + ph / 2 + 1);
+
+      ctx.restore();
       return;
     }
 
-    // Full capsule: 122x56 inside 128x64 with 3px safe padding
-    const pad = 3;
-    const w = SLOT_W - pad * 2;
-    const h = SLOT_H - pad * 2;
-    const x = ox + pad;
-    const y = oy + pad;
+    // Full liquid-glass pill: 236x106 inside 256x128 with safe padding for shadow
+    const padX = 10;
+    const padY = 10;
+    const w = SLOT_W - padX * 2;
+    const h = SLOT_H - padY * 2;
+    const x = ox + padX;
+    const y = oy + padY;
 
-    roundRectPath(ctx, x, y, w, h, 14);
-    ctx.fillStyle = item.selected
-      ? dark
-        ? "rgba(14, 29, 54, 0.95)"
-        : "rgba(246, 250, 255, 0.97)"
-      : dark
-        ? "rgba(12, 19, 32, 0.88)"
-        : "rgba(255, 255, 255, 0.93)";
+    // Soft ambient card shadow
+    ctx.shadowColor = dark ? "rgba(0, 0, 0, 0.42)" : "rgba(15, 23, 42, 0.16)";
+    ctx.shadowBlur = 12;
+    ctx.shadowOffsetY = 4;
+
+    roundRectPath(ctx, x, y, w, h, 24);
+    const cardGrad = ctx.createLinearGradient(x, y, x, y + h);
+    if (dark) {
+      cardGrad.addColorStop(
+        0,
+        item.selected ? "rgba(28, 41, 64, 0.95)" : "rgba(22, 31, 48, 0.90)",
+      );
+      cardGrad.addColorStop(
+        1,
+        item.selected ? "rgba(19, 29, 47, 0.93)" : "rgba(15, 22, 36, 0.88)",
+      );
+    } else {
+      cardGrad.addColorStop(
+        0,
+        item.selected
+          ? "rgba(255, 255, 255, 0.97)"
+          : "rgba(255, 255, 255, 0.92)",
+      );
+      cardGrad.addColorStop(
+        1,
+        item.selected
+          ? "rgba(246, 250, 255, 0.94)"
+          : "rgba(245, 248, 252, 0.88)",
+      );
+    }
+    ctx.fillStyle = cardGrad;
     ctx.fill();
 
-    ctx.lineWidth = item.selected ? 2.6 : 1.5;
-    ctx.strokeStyle = item.selected
-      ? dark
-        ? "#38bdf8"
-        : "#2162f3"
-      : colors.border;
+    // Clear shadow for crisp inner drawing
+    ctx.shadowColor = "transparent";
+
+    // Crisp outer border in exact status color
+    ctx.lineWidth = item.selected ? 4 : 2.4;
+    ctx.strokeStyle = item.selected ? colors.selectedBorder : colors.border;
     ctx.stroke();
 
-    // Top-left route pill
-    roundRectPath(ctx, x + 7, y + 7, 38, 19, 7);
+    // Delicate top-edge white liquid-glass highlight
+    roundRectPath(ctx, x + 2.5, y + 2.5, w - 5, h - 5, 22);
+    ctx.lineWidth = 1.5;
+    ctx.strokeStyle = dark
+      ? "rgba(255, 255, 255, 0.12)"
+      : "rgba(255, 255, 255, 0.92)";
+    ctx.stroke();
+
+    // -----------------------------------------------------------------------
+    // Row 1: Solid 3-color Route Badge (`№10`) + Bus ID (`bus-01`) + Speed
+    // -----------------------------------------------------------------------
+    const badgeW = 66;
+    const badgeH = 34;
+    const badgeX = x + 14;
+    const badgeY = y + 14;
+    roundRectPath(ctx, badgeX, badgeY, badgeW, badgeH, 12);
     ctx.fillStyle = colors.pillBg;
     ctx.fill();
+
     ctx.fillStyle = colors.pillFg;
-    ctx.font = "700 11.5px Inter, system-ui, -apple-system, sans-serif";
+    ctx.font = `700 20px ${fontFamily}`;
     ctx.textAlign = "center";
     ctx.textBaseline = "middle";
-    ctx.fillText(badge, x + 26, y + 17);
+    ctx.fillText(badge, badgeX + badgeW / 2, badgeY + badgeH / 2 + 1);
 
-    // Status dot
-    ctx.beginPath();
-    ctx.arc(x + 53, y + 16.5, 3.8, 0, Math.PI * 2);
-    ctx.fillStyle = colors.dot;
+    // Bus ID
+    ctx.fillStyle = dark ? "#f8fafc" : "#0f172a";
+    ctx.font = `700 20px ${fontFamily}`;
+    ctx.textAlign = "left";
+    ctx.textBaseline = "middle";
+    ctx.fillText(shortVehicleId(item.id), badgeX + badgeW + 10, badgeY + 18);
+
+    // -----------------------------------------------------------------------
+    // Row 2: Tinted 3-color status pill (`Вовремя`/`Опаздывает`/`Сбился с пути`)
+    //        + crisp speed readout (`28 км/ч`)
+    // -----------------------------------------------------------------------
+    const row2Y = y + 58;
+    const chipH = 34;
+
+    ctx.font = `700 17px ${fontFamily}`;
+    const labelMetrics = ctx.measureText(statusLabel);
+    const chipW = Math.min(144, Math.ceil(labelMetrics.width) + 28);
+
+    roundRectPath(ctx, x + 14, row2Y, chipW, chipH, 11);
+    ctx.fillStyle = colors.statusChipBg;
     ctx.fill();
 
-    // Vehicle ID
-    ctx.fillStyle = dark ? "#f1f5f9" : "#152a38";
-    ctx.font = "700 12.5px Inter, system-ui, -apple-system, sans-serif";
+    // Status dot inside chip
+    ctx.beginPath();
+    ctx.arc(x + 26, row2Y + chipH / 2, 4.5, 0, Math.PI * 2);
+    ctx.fillStyle = colors.accent;
+    ctx.fill();
+
+    // Clear Russian status label
+    ctx.fillStyle = colors.statusText;
     ctx.textAlign = "left";
     ctx.textBaseline = "middle";
-    ctx.fillText(shortVehicleId(item.id), x + 61, y + 17);
+    ctx.fillText(statusLabel, x + 36, row2Y + chipH / 2 + 0.5, chipW - 26);
 
-    // Bottom line: speed or critical status
+    // Right-aligned speed readout
     const spd = Math.round(Math.max(0, item.speedKmh));
-    const bottomText =
-      item.tone === "deviation"
-        ? `СХОД · ${spd} км/ч`
-        : item.tone === "gap"
-          ? "НЕТ GPS"
-          : item.tone === "jam"
-            ? `ПРОБКА · ${spd} км/ч`
-            : `${spd} км/ч`;
-
-    ctx.fillStyle =
-      item.tone === "normal"
-        ? dark
-          ? "#cbd5e1"
-          : "#476070"
-        : colors.sub;
-    ctx.font = "600 13px Inter, system-ui, -apple-system, sans-serif";
-    ctx.textAlign = "left";
+    ctx.fillStyle = dark ? "#cbd5e1" : "#334155";
+    ctx.font = `600 17px ${fontFamily}`;
+    ctx.textAlign = "right";
     ctx.textBaseline = "middle";
-    ctx.fillText(bottomText, x + 10, y + 41);
+    ctx.fillText(`${spd} км/ч`, x + w - 14, row2Y + chipH / 2 + 0.5);
+
+    ctx.restore();
   }
 
   /**
-   * Updates all active HUD billboards in a single instanced draw call.
-   * Implements semantic zoom LOD:
-   *  - zoom < 12.5: hidden (except selected bus)
-   *  - 12.5 <= zoom < 14.8: compact route pill (full capsule for selected bus)
-   *  - zoom >= 14.8: full capsule (or compact for distant buses in 100-bus mode)
+   * Updates active HUD billboards in a single instanced draw call with:
+   *  - Strict distance culling in close/chase views (fade 90..140m, hide >140m)
+   *  - 2D screen-space collision decluttering (105px x 48px exclusion box)
+   *  - Simultaneous badge caps (<=10 in chase/close view, <=18 in overview)
+   *  - Selected bus always prioritized and visible
    */
-  update(items: BusHudItem[], zoom: number, camPos: THREE.Vector3) {
-    let count = 0;
-    let atlasDirty = false;
+  update(
+    items: BusHudItem[],
+    zoom: number,
+    camPos: THREE.Vector3,
+    camera?: THREE.Camera,
+    viewport?: { width: number; height: number },
+  ) {
+    const vw =
+      viewport?.width ??
+      (typeof window !== "undefined" ? window.innerWidth : 1440);
+    const vh =
+      viewport?.height ??
+      (typeof window !== "undefined" ? window.innerHeight : 900);
+    const aspect = Math.max(0.5, vw / Math.max(1, vh));
+    // MapLibre default vertical FOV ~36.87 deg -> tan(fov/2) = 1/3
+    const tanHalfFov = 0.3333;
+
+    // Detect close / 3F chase camera view
+    let selectedDist = Infinity;
+    for (let i = 0; i < items.length; i++) {
+      if (items[i].selected) {
+        const dx = items[i].x - camPos.x;
+        const dy = items[i].y + 4.95 - camPos.y;
+        const dz = items[i].z - camPos.z;
+        selectedDist = Math.hypot(dx, dy, dz);
+        break;
+      }
+    }
+    const highPitch = -this.camFwd.y < 0.62; // pitch > ~52 deg
+    const isCloseOrChase =
+      zoom >= 16.5 || camPos.y < 60 || selectedDist < 60 || (highPitch && zoom >= 15.2);
+    const maxVisible = isCloseOrChase ? 10 : 18;
     const denseFleet = items.length > 16;
 
-    for (let i = 0; i < items.length && count < MAX_HUD_SLOTS; i++) {
+    // 1. Filter & project candidates to 2D screen space
+    this.candidates.length = 0;
+
+    for (let i = 0; i < items.length; i++) {
       const item = items[i];
+      const anchorY = item.y + 4.95; // Cleanly above 3.15m bus roof (never touches roof)
+      const dx = item.x - camPos.x;
+      const dy = anchorY - camPos.y;
+      const dz = item.z - camPos.z;
+      const dist = Math.hypot(dx, dy, dz);
+
       let opacity = 1;
       let compact = false;
 
       if (!item.selected) {
         if (zoom < 12.5) {
           continue;
-        } else if (zoom < 14.8) {
-          compact = true;
-          opacity = Math.min(1, (zoom - 12.5) / 0.6);
-        } else {
-          const dx = item.x - camPos.x;
-          const dz = item.z - camPos.z;
-          const distSq = dx * dx + dz * dz;
-          if (denseFleet && distSq > 450 * 450) {
+        }
+        if (isCloseOrChase) {
+          if (dist > 140) continue;
+          if (dist > 90) {
+            opacity = Math.max(0, (140 - dist) / 50);
+          }
+          if (dist > 72) {
             compact = true;
-            opacity = distSq > 1400 * 1400 ? 0.55 : 0.85;
+          }
+        } else {
+          // Overview distance fade so distant horizon buses don't pile up
+          if (highPitch && dist > 1200) continue;
+          if (highPitch && dist > 800) {
+            opacity *= Math.max(0, (1200 - dist) / 400);
+          }
+          if (zoom < 14.8) {
+            compact = true;
+            opacity *= Math.min(1, (zoom - 12.5) / 0.6);
+          } else if (denseFleet && dist > 420) {
+            compact = true;
+            opacity *= dist > 1100 ? 0.55 : 0.85;
           }
         }
       }
 
+      if (opacity <= 0.02) continue;
+
+      // Project anchor to screen coordinates (sx, sy)
+      let sx = 0;
+      let sy = 0;
+      let inFront = true;
+
+      if (camera) {
+        this.projScratch.set(item.x, anchorY, item.z).project(camera);
+        inFront = this.projScratch.z >= -1 && this.projScratch.z <= 1;
+        sx = (this.projScratch.x * 0.5 + 0.5) * vw;
+        sy = (0.5 - this.projScratch.y * 0.5) * vh;
+      } else {
+        const depth =
+          dx * this.camFwd.x + dy * this.camFwd.y + dz * this.camFwd.z;
+        if (depth <= 1.0) {
+          inFront = false;
+        } else {
+          const vx =
+            dx * this.camRight.x + dy * this.camRight.y + dz * this.camRight.z;
+          const vy =
+            dx * this.camUp.x + dy * this.camUp.y + dz * this.camUp.z;
+          const ndcX = vx / (depth * tanHalfFov * aspect);
+          const ndcY = vy / (depth * tanHalfFov);
+          sx = (ndcX * 0.5 + 0.5) * vw;
+          sy = (0.5 - ndcY * 0.5) * vh;
+        }
+      }
+
+      if (!item.selected) {
+        // Skip behind-camera, offscreen, or topbar-horizon-wall badges
+        if (!inFront) continue;
+        if (sx < -40 || sx > vw + 40 || sy < 68 || sy > vh - 40) continue;
+      }
+
+      this.candidates.push({ item, dist, sx, sy, opacity, compact });
+    }
+
+    // 2. Sort: selected bus first, then nearest to camera first
+    this.candidates.sort((a, b) => {
+      if (a.item.selected !== b.item.selected) {
+        return a.item.selected ? -1 : 1;
+      }
+      return a.dist - b.dist;
+    });
+
+    // 3. Greedy 2D screen-space decluttering (105px x 48px) + simultaneous cap
+    this.acceptedX.length = 0;
+    this.acceptedY.length = 0;
+
+    let count = 0;
+    let atlasDirty = false;
+    const minSepX = 105;
+    const minSepY = 48;
+
+    for (
+      let i = 0;
+      i < this.candidates.length && count < MAX_HUD_SLOTS;
+      i++
+    ) {
+      const cand = this.candidates[i];
+      const { item, sx, sy, opacity, compact } = cand;
+
+      if (!item.selected) {
+        if (count >= maxVisible) break;
+        let overlaps = false;
+        for (let j = 0; j < this.acceptedX.length; j++) {
+          if (
+            Math.abs(sx - this.acceptedX[j]) < minSepX &&
+            Math.abs(sy - this.acceptedY[j]) < minSepY
+          ) {
+            overlaps = true;
+            break;
+          }
+        }
+        if (overlaps) continue;
+      }
+
+      this.acceptedX.push(sx);
+      this.acceptedY.push(sy);
+
       const slot = this.allocSlot(item.id);
+      const canonicalTone = normalizeBusHudTone(item.tone);
       const roundedSpeed = Math.round(item.speedKmh);
-      const hash = `${this.atmosphere}|${compact ? 1 : 0}|${item.selected ? 1 : 0}|${item.tone}|${item.routeLabel}|${roundedSpeed}`;
+      const hash = `${this.atmosphere}|${compact ? 1 : 0}|${item.selected ? 1 : 0}|${canonicalTone}|${item.routeLabel}|${roundedSpeed}`;
 
       if (this.slotHashes[slot] !== hash) {
         this.drawSlot(slot, item, compact);
@@ -420,13 +695,13 @@ export class BusHudAtlas {
       const row = Math.floor(slot / COLS);
 
       this.anchors[count * 3] = item.x;
-      this.anchors[count * 3 + 1] = item.y + 4.35;
+      this.anchors[count * 3 + 1] = item.y + 4.95;
       this.anchors[count * 3 + 2] = item.z;
 
       this.uvOffsets[count * 2] = col / COLS;
       this.uvOffsets[count * 2 + 1] = (ROWS - 1 - row) / ROWS;
 
-      const s = item.selected ? 1.18 : compact ? 0.82 : 0.96;
+      const s = item.selected ? 1.14 : compact ? 0.8 : 0.94;
       this.scales[count * 2] = s;
       this.scales[count * 2 + 1] = 1.0;
 
