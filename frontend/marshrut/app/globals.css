@@ -3143,3 +3143,4 @@ td .pill {
   line-height: 1.25;
 }
 .map-credit a:hover { text-decoration: underline; }
+.panel-trigger-wrap:has([aria-expanded="true"]) .panel-tooltip { visibility: hidden; opacity: 0; }

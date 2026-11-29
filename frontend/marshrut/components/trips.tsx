@@ -151,8 +151,7 @@ export function Trips() {
                   );
                 return (
                   <option key={vehicle} value={vehicle}>
-                    {vehicle === selected ? "Все рейсы · " : ""}
-                    {labelTrip} · {vehicle}
+                    {vehicle} · {bus?.route_label ?? labelTrip}
                   </option>
                 );
               })}
@@ -204,7 +203,7 @@ export function Trips() {
             </div>
             <div>
               <strong className={peak ? "danger" : ""}>
-                {peak?.distance ?? 0} м
+                {Math.round(peak?.distance ?? 0)} м
               </strong>
               <small>Максимальное отклонение при сходе</small>
             </div>
@@ -212,7 +211,7 @@ export function Trips() {
           <p className="trip-reason">
             {unfinished
               ? "Идёт прогон. Отчёт обновляется по поступившим точкам."
-              : report.reasons.join(". ") || "Маршрут и расписание соблюдены."}
+              : report.reasons.join(" ") || "Маршрут и расписание соблюдены."}
           </p>
           <div className="segmented trip-tabs" aria-label="Детали рейса">
             <button
@@ -409,7 +408,7 @@ export function Trips() {
                   с
                 </small>
               </span>
-              <b>Отклонение {chosen.distance} м</b>
+              <b>Отклонение {Math.round(chosen.distance)} м</b>
             </div>
           )}
           <div className="trip-actions">

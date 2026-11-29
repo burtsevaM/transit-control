@@ -153,7 +153,7 @@ export function Monitoring() {
         id: selected,
         time: e.from,
         kind: e.kind,
-        detail: e.distance ? e.distance + " м" : "",
+        detail: e.distance ? Math.round(e.distance) + " м" : "",
         position: e.position,
       })),
     ...simDeviations.filter((dev) => dev.second <= cursor),

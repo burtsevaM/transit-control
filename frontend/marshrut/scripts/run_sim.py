@@ -26,7 +26,7 @@ from backend.simulation.fleet import (
 )
 
 SCHEMA = "marshrut-sim-v2"
-CACHE_REVISION = 4
+CACHE_REVISION = 5
 SURGUT_TZ = timezone(timedelta(hours=5))
 CENTER = [73.4384, 61.2545]
 ROUTES = {
@@ -224,7 +224,7 @@ def math_report(plan: dict, vehicle: str, deliveries: list, start: datetime, thr
         return max(second(at), *(first_receipt[oid] for oid in ids)) if ids else second(at)
 
     result = analyze_trip(
-        {"plan": plan, "observations": list(observations.values())},
+        {"plan": plan, "observations": [delivery["observation"] for delivery in deliveries]},
         vehicle_id=vehicle,
         deviation_settings={"exit_distance_m": threshold, "nominal_sim_accuracy": nominal},
     )
