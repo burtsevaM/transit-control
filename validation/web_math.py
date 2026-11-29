@@ -1,15 +1,16 @@
-"""Compare computed saved-trip BACK and Marshrut reports with direct MATH."""
+"""Compare NestJS and Marshrut reports with direct MATH on the same saved inputs."""
 
+import argparse
 import json
 from datetime import datetime, timedelta
-from pathlib import Path
-from tempfile import TemporaryDirectory
-from threading import Thread
-from urllib.request import urlopen
+from time import monotonic, sleep
+from urllib.error import HTTPError
+from urllib.request import Request, urlopen
 
-from backend.analysis.verdict import analyze_trip
-from backend.app.server import create_server
-from frontend.marshrut.scripts.run_sim import DEFAULT_THRESHOLD, math_report
+from backend.analysis.route_progress import METHOD_REVISION
+from backend.analysis.verdict import RULES_REVISION, analyze_trip
+from backend.app.scripts.run_sim import DEFAULT_THRESHOLD, math_report
+from contracts.fixtures import simulation_input
 from validation.trip_rules import EXAMPLES, SCENARIOS, read_json
 
 
@@ -90,28 +91,60 @@ def compare(case, request, back, mode):
 
 
 def main():
-    inputs = list(cases())
-    with TemporaryDirectory() as directory:
-        paths = []
-        for case, request in inputs:
-            path = Path(directory) / f"{case['id']}.json"
-            path.write_text(json.dumps(request), encoding="utf-8")
-            paths.append(path)
-        with create_server(0, saved_paths=tuple(paths)) as server:
-            thread = Thread(target=server.serve_forever)
-            thread.start()
-            try:
-                reports = []
-                for case, request in inputs:
-                    url = f"http://127.0.0.1:{server.server_port}/api/v1/saved-trips/{case['id']}/analysis"
-                    with urlopen(url, timeout=10) as response:
-                        reports.append(compare(case, request, json.load(response), response.headers["X-Transit-Mode"]))
-            finally:
-                server.shutdown()
-                thread.join()
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--back-url", default="http://127.0.0.1:8081")
+    base = parser.parse_args().back_url.rstrip("/") + "/api/v1/experiments"
+    reports = [check_case(base, case, request) for case, request in cases()]
 
     print(json.dumps(reports, indent=2))
     return 0 if all(report["passed"] for report in reports) else 1
+
+
+def check_case(base, case, request):
+    plan = request["plan"]
+    points = request["observations"]
+    vehicle = points[0]["vehicle_id"]
+    source = simulation_input()
+    source["plans"] = [plan]
+    source["config"].update(model_start_at=plan["stops"][0]["arrival_at"], scenario=[])
+    source["config"]["inputs"].update(
+        trip_plan=plan["revision"], simulator="import", analyzer=METHOD_REVISION,
+        assessment_rules=RULES_REVISION,
+    )
+    body = {
+        "input": source, "assignments": [{"trip_id": plan["trip_id"], "vehicle_id": vehicle}],
+        "format": "json", "content": json.dumps(points),
+    }
+    upload = Request(base + "/import", json.dumps(body).encode(), {"Content-Type": "application/json"})
+    try:
+        with urlopen(upload, timeout=10) as response:
+            imported = json.load(response)
+    except HTTPError as error:
+        raise RuntimeError(f"{case['id']}: import returned HTTP {error.code}: {error.read().decode()}") from error
+
+    rows = imported["rows"]
+    if len(rows) != len(points) or any(row["status"] != "stored" for row in rows):
+        raise RuntimeError(f"{case['id']}: BACK did not store every control observation")
+    normalized = [row["record"]["observation"] for row in rows]
+    for original, saved in zip(points, normalized, strict=True):
+        if (
+            datetime.fromisoformat(saved["measured_at"]) != datetime.fromisoformat(original["measured_at"])
+            or (saved | {"measured_at": original["measured_at"]}) != original
+        ):
+            raise RuntimeError(f"{case['id']}: BACK changed control observation {original['observation_id']}")
+
+    url = f"{base}/{imported['experiment_id']}/trips/{plan['trip_id']}/report"
+    deadline = monotonic() + 15
+    while monotonic() < deadline:
+        with urlopen(url, timeout=10) as response:
+            if response.status != 202:
+                back = json.load(response)
+                return compare(
+                    case, request | {"observations": normalized}, back["result"],
+                    response.headers["X-Transit-Mode"],
+                )
+        sleep(0.1)
+    raise RuntimeError(f"{case['id']}: BACK did not finish its MATH report")
 
 
 if __name__ == "__main__":
