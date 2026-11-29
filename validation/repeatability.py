@@ -13,7 +13,7 @@ from backend.simulation import simulate
 from contracts.fixtures import analysis_input
 
 ROOT = Path(__file__).resolve().parents[1]
-INPUT = ROOT / "data/simulation/surgut-input.json"
+INPUT = ROOT / "data/simulation/surgut-demo-input.json"
 ASSIGNMENT = Path(__file__).resolve().parent / "scenarios/trip-assignment.json"
 
 
@@ -24,6 +24,7 @@ def check_repeatability():
     first = simulate(request)
     second = simulate(request)
     checks = {
+        "sim_v2": original["config"]["inputs"]["simulator"] == "sim-engine-2",
         "computed": first["mode"] == second["mode"] == "computed",
         "input_preserved": request == original,
         "deliveries_equal": first["deliveries"] == second["deliveries"],
@@ -76,19 +77,29 @@ def check_repeatability():
     }
 
 
+def check_assignment():
+    if not (ROOT / "backend/app/dist/track-import.service.js").is_file():
+        raise RuntimeError("Build NestJS first: npm --prefix backend/app ci && npm --prefix backend/app run build")
+    result = subprocess.run(
+        ["node", str(ROOT / "validation/trip_assignment.cjs"), str(ASSIGNMENT)],
+        cwd=ROOT, capture_output=True,
+    )
+    if result.returncode:
+        raise RuntimeError(result.stderr.decode("utf-8", errors="replace"))
+    return json.loads(result.stdout)
+
+
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("--sim-only", action="store_true", help="Check available SIM behavior only")
+    parser.add_argument("--sim-only", action="store_true", help="Skip the NestJS assignment scenarios")
     args = parser.parse_args()
     result = check_repeatability()
-    assignment = json.loads(ASSIGNMENT.read_text(encoding="utf-8"))
-    pending = [{"case_id": case["case_id"], "status": "pending-backend",
-                "expected": case["expected"]} for case in assignment["cases"]]
-    print(json.dumps({"simulation": result, "assignment": pending,
-                      "complete": False, "backend_issue": assignment["backend_issue"]}, indent=2))
-    if not result["passed"]:
-        return 1
-    return 0 if args.sim_only else 2
+    assignment = [] if args.sim_only else check_assignment()
+    passed = result["passed"] and all(case["passed"] for case in assignment)
+    print(json.dumps({
+        "simulation": result, "assignment": assignment, "complete": not args.sim_only, "passed": passed,
+    }, indent=2))
+    return 0 if passed else 1
 
 
 if __name__ == "__main__":

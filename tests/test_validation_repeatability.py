@@ -2,26 +2,35 @@ import json
 import subprocess
 import sys
 import unittest
+from io import StringIO
 from unittest.mock import patch
 
 from validation import repeatability
 
 
 class RepeatabilityAcceptanceTest(unittest.TestCase):
-    def test_public_command_reports_sim_success_and_pending_backend(self):
-        for args, expected_code in (([], 2), (["--sim-only"], 0)):
-            with self.subTest(args=args):
-                process = subprocess.run(
-                    [sys.executable, "-m", "validation.repeatability", *args],
-                    capture_output=True,
-                )
-                self.assertEqual(process.returncode, expected_code, process.stderr)
-                report = json.loads(process.stdout)
-                self.assertTrue(report["simulation"]["passed"])
-                self.assertTrue(all(report["simulation"]["checks"].values()))
-                self.assertFalse(report["complete"])
-                self.assertEqual(len(report["assignment"]), 3)
-                self.assertTrue(all(case["status"] == "pending-backend" for case in report["assignment"]))
+    def test_public_sim_only_command_checks_v2_and_skips_assignment(self):
+        process = subprocess.run(
+            [sys.executable, "-m", "validation.repeatability", "--sim-only"],
+            capture_output=True,
+        )
+        self.assertEqual(process.returncode, 0, process.stderr)
+        report = json.loads(process.stdout)
+        self.assertTrue(report["simulation"]["passed"])
+        self.assertEqual(report["simulation"]["versions"]["simulator"], "sim-engine-2")
+        self.assertTrue(all(report["simulation"]["checks"].values()))
+        self.assertFalse(report["complete"])
+        self.assertEqual(report["assignment"], [])
+
+    def test_public_command_fails_on_assignment_mismatch(self):
+        with (
+            patch.object(sys, "argv", ["validation.repeatability"]),
+            patch.object(repeatability, "check_repeatability", return_value={"passed": True}),
+            patch.object(repeatability, "check_assignment", return_value=[{"passed": False}]),
+            patch("sys.stdout", new_callable=StringIO) as output,
+        ):
+            self.assertEqual(repeatability.main(), 1)
+        self.assertFalse(json.loads(output.getvalue())["passed"])
 
     def test_different_second_run_is_detected(self):
         original = repeatability.simulate
